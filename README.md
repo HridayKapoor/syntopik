@@ -285,3 +285,7 @@ Syntopik routes plain English automatically — zero student CLI logistics requi
 - [`SECURITY.md`](./SECURITY.md) — Local-first privacy, `127.0.0.1` CSRF/Bearer & `--lan` kill-switches (incl. `/mcp`), zero-PII fail-closed packs, tamper-evident CRDT sync, zero-exec `.ipynb` AST extraction, AST-whitelist RPN, and sandbox boundaries.
 - [`CHANGELOG.md`](./CHANGELOG.md) — Full release history (`v3.2.0`, `v3.1.0`, `v3.0.0`, `v2.0.0`, `v1.0.0`).
 - Licensed under the [MIT License](./LICENSE).
+
+---
+
+Built by [Hriday Kapoor](https://hridayk.com) · [GitHub](https://github.com/HridayKapoor)
