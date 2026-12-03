@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Iterator
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -36,7 +37,13 @@ __all__ = [
     "save_jsonl_atomic",
     "append_jsonl_locked",
     "write_text_atomic",
+    "QUARANTINE_DIR",
+    "jsonl_lines",
 ]
+
+# Lines and files a rewrite could not read are set aside here (next to the file), never deleted.
+QUARANTINE_DIR = ".quarantine"
+_BOM = b"\xef\xbb\xbf"
 
 _LOCK_REGISTRY_GUARD = threading.Lock()
 _THREAD_LOCKS: dict[str, threading.RLock] = {}
@@ -135,7 +142,13 @@ def workspace_lock(path: Path | str, timeout: float = 10.0) -> Iterator[None]:
                     pass
 
 
-def write_text_atomic(path: Path | str, content: str, *, encoding: str = "utf-8") -> Path:
+def write_text_atomic(
+    path: Path | str,
+    content: str,
+    *,
+    encoding: str = "utf-8",
+    errors: str = "strict",
+) -> Path:
     """Atomically write UTF-8 text via a same-directory temporary file + `os.replace()`."""
     target = Path(path).expanduser().resolve()
     with workspace_lock(target):
@@ -147,7 +160,7 @@ def write_text_atomic(path: Path | str, content: str, *, encoding: str = "utf-8"
         )
         tmp_path = Path(tmp_name)
         try:
-            with os.fdopen(fd, "w", encoding=encoding) as fh:
+            with os.fdopen(fd, "w", encoding=encoding, errors=errors) as fh:
                 fh.write(content)
                 fh.flush()
                 try:
@@ -172,11 +185,27 @@ def load_json(path: Path | str, default: Any = None, *, strict: bool = False) ->
             raise FileNotFoundError(f"JSON file not found: {p}")
         return default
     try:
-        return json.loads(p.read_text(encoding="utf-8"))
+        return json.loads(p.read_text(encoding="utf-8-sig"))
     except Exception:
         if strict:
             raise
         return default
+
+
+def _stamp() -> str:
+    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+
+def _set_aside(target: Path, name: str, payload: bytes) -> bool:
+    """Append `payload` to `<dir>/.quarantine/<name>`; False when that place cannot be written."""
+    try:
+        qdir = target.parent / QUARANTINE_DIR
+        qdir.mkdir(parents=True, exist_ok=True)
+        with (qdir / name).open("ab") as fh:
+            fh.write(payload)
+        return True
+    except OSError:
+        return False
 
 
 def save_json_atomic(
@@ -190,24 +219,57 @@ def save_json_atomic(
     text = json.dumps(data, indent=indent, ensure_ascii=False)
     if trailing_newline:
         text += "\n"
-    return write_text_atomic(path, text)
+    target = Path(path).expanduser().resolve()
+    with workspace_lock(target):
+        # A file `load_json` could not read came back as the default; keep the original before replacing it.
+        if target.is_file():
+            old = target.read_bytes()
+            if old.strip():
+                try:
+                    json.loads(old.decode("utf-8-sig"))
+                except ValueError:
+                    _set_aside(target, f"{target.name}.{_stamp()}", old)
+        return write_text_atomic(target, text)
+
+
+def jsonl_lines(data: bytes) -> list[bytes]:
+    """Split JSONL bytes into lines: a leading byte-order mark is dropped; only \\n, \\r\\n and \\r end a line."""
+    if data.startswith(_BOM):
+        data = data[len(_BOM) :]
+    return data.splitlines()
+
+
+def _parse_jsonl_line(raw: bytes) -> tuple[dict[str, Any] | None, bool]:
+    """(row, intact) for one line. A blank line is (None, True). A line that is not valid UTF-8 still
+    loads when it parses (bad bytes become U+FFFD) but is not intact, so a rewrite keeps its original bytes."""
+    try:
+        text, intact = raw.decode("utf-8"), True
+    except UnicodeDecodeError:
+        text, intact = raw.decode("utf-8", errors="replace"), False
+    line = text.strip()
+    if not line:
+        return None, True
+    try:
+        obj = json.loads(line)
+    except ValueError:
+        return None, False
+    if not isinstance(obj, dict):
+        return None, False
+    return obj, intact
 
 
 def load_jsonl(path: Path | str) -> list[dict[str, Any]]:
-    """Read newline-delimited JSON objects, skipping blank or corrupted lines."""
+    """Read newline-delimited JSON objects, skipping blank or unreadable lines (never raising on them).
+
+    A skipped line is not lost: the next `save_jsonl_atomic` of this file sets it aside first.
+    """
     p = Path(path).expanduser()
     if not p.exists() or not p.is_file():
         return []
     rows: list[dict[str, Any]] = []
-    for raw_line in p.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
-        try:
-            obj = json.loads(line)
-        except Exception:
-            continue
-        if isinstance(obj, dict):
+    for raw in jsonl_lines(p.read_bytes()):
+        obj, _ = _parse_jsonl_line(raw)
+        if obj is not None:
             rows.append(obj)
     return rows
 
@@ -216,7 +278,17 @@ def save_jsonl_atomic(path: Path | str, rows: list[dict[str, Any]]) -> Path:
     """Atomically write a list of JSON objects as newline-delimited JSON under lock."""
     body = "\n".join(json.dumps(r, ensure_ascii=False) for r in rows)
     text = (body + "\n") if body else ""
-    return write_text_atomic(path, text)
+    target = Path(path).expanduser().resolve()
+    with workspace_lock(target):
+        unreadable = [raw for raw in jsonl_lines(target.read_bytes()) if not _parse_jsonl_line(raw)[1]] if target.is_file() else []
+        if not unreadable:
+            return write_text_atomic(target, text)
+        # `rows` came from `load_jsonl`, which skipped these lines; set them aside byte for byte
+        # before the rewrite, or keep them at the end of the file if there is nowhere to put them.
+        kept = b"".join(raw + b"\n" for raw in unreadable)
+        if _set_aside(target, f"{target.stem}.{_stamp()}.jsonl", kept):
+            return write_text_atomic(target, text)
+        return write_text_atomic(target, text + kept.decode("utf-8", errors="surrogateescape"), errors="surrogateescape")
 
 
 def append_jsonl_locked(

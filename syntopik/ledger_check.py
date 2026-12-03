@@ -1,10 +1,11 @@
 """Syntopik — Learner Ledger Integrity Check & Safe Repair (pure stdlib).
 
 `storage.load_jsonl` deliberately skips blank or corrupted lines so one bad
-line never crashes a study session. The catch: the next `save_jsonl_atomic`
-rewrites the file from what was loaded, and the corrupted record disappears
-without a trace. A crash mid-append, a bad merge or a hand edit can therefore
-silently lose learning history.
+line never crashes a study session, and `storage.save_jsonl_atomic` sets any
+such line aside in `.quarantine/` before it rewrites the file, so nothing is
+lost silently (see `docs/adr/0002-ledgers-never-lose-a-line.md`). A crash
+mid-append, a bad merge or a hand edit still leaves broken lines in place
+until the next rewrite.
 
 This module makes that visible and recoverable:
 
@@ -30,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from syntopik.schemas import normalize_chain
-from syntopik.storage import workspace_lock, write_text_atomic
+from syntopik.storage import jsonl_lines, workspace_lock, write_text_atomic
 
 __all__ = ["LEDGER_FILES", "scan_ledgers", "repair_ledgers"]
 
@@ -53,26 +54,34 @@ _NEVER_REWRITE = {"evidence-ledger.jsonl"}
 _MAX_EXAMPLES = 5
 
 
+def _classify(raw: bytes) -> tuple[str, str | None]:
+    """('blank'|'ok'|'bad', reason) for one ledger line; a leading byte-order mark is already gone."""
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        return "bad", f"not UTF-8: {exc.reason}"
+    line = text.strip()
+    if not line:
+        return "blank", None
+    try:
+        obj = json.loads(line)
+    except ValueError as exc:
+        return "bad", f"invalid JSON: {exc.msg}"
+    if not isinstance(obj, dict):
+        return "bad", f"not a JSON object ({type(obj).__name__})"
+    return "ok", None
+
+
 def _scan_file(path: Path) -> dict[str, Any]:
     bad: list[dict[str, Any]] = []
     valid = 0
-    try:
-        text = path.read_text(encoding="utf-8")
-    except UnicodeDecodeError as exc:
-        return {"file": path.name, "rows": 0, "corrupt": [], "unreadable": f"not UTF-8: {exc.reason}"}
-    for lineno, raw in enumerate(text.splitlines(), 1):
-        line = raw.strip()
-        if not line:
-            continue
-        try:
-            obj = json.loads(line)
-        except ValueError as exc:
-            bad.append({"line": lineno, "reason": f"invalid JSON: {exc.msg}", "preview": line[:80]})
-            continue
-        if not isinstance(obj, dict):
-            bad.append({"line": lineno, "reason": f"not a JSON object ({type(obj).__name__})", "preview": line[:80]})
-            continue
-        valid += 1
+    for lineno, raw in enumerate(jsonl_lines(path.read_bytes()), 1):
+        kind, reason = _classify(raw)
+        if kind == "bad":
+            preview = raw.decode("utf-8", errors="replace").strip()[:80]
+            bad.append({"line": lineno, "reason": reason, "preview": preview})
+        elif kind == "ok":
+            valid += 1
     return {"file": path.name, "rows": valid, "corrupt": bad}
 
 
@@ -80,13 +89,9 @@ def _load_objects(path: Path) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     if not path.is_file():
         return rows
-    for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        try:
-            obj = json.loads(raw)
-        except ValueError:
-            continue
-        if isinstance(obj, dict):
-            rows.append(obj)
+    for raw in jsonl_lines(path.read_bytes()):
+        if _classify(raw)[0] == "ok":
+            rows.append(json.loads(raw.decode("utf-8")))
     return rows
 
 
@@ -100,7 +105,7 @@ def scan_ledgers(kg_dir: Path | str) -> dict[str, Any]:
         if not p.is_file():
             continue
         info = _scan_file(p)
-        corrupt_total += len(info["corrupt"]) + (1 if info.get("unreadable") else 0)
+        corrupt_total += len(info["corrupt"])
         files.append(info)
 
     props = _load_objects(kg / "propositions.jsonl")
@@ -161,29 +166,20 @@ def repair_ledgers(kg_dir: Path | str, *, now: datetime | None = None) -> dict[s
         if not path.is_file():
             continue
         with workspace_lock(path):
-            try:
-                text = path.read_text(encoding="utf-8")
-            except UnicodeDecodeError:
-                repaired.append({"file": name, "skipped": "not UTF-8; left untouched for manual recovery"})
-                continue
-            keep: list[str] = []
-            bad: list[str] = []
-            for raw in text.splitlines():
-                line = raw.strip()
-                if not line:
-                    continue
-                try:
-                    obj = json.loads(line)
-                except ValueError:
+            keep: list[bytes] = []
+            bad: list[bytes] = []
+            for raw in jsonl_lines(path.read_bytes()):
+                kind, _ = _classify(raw)
+                if kind == "ok":
+                    keep.append(raw.strip())
+                elif kind == "bad":
                     bad.append(raw)
-                    continue
-                (keep if isinstance(obj, dict) else bad).append(line)
             if not bad:
                 continue
             quarantine_dir.mkdir(parents=True, exist_ok=True)
             qfile = quarantine_dir / f"{path.stem}.{stamp}.jsonl"
-            with qfile.open("a", encoding="utf-8") as fh:
-                fh.write("".join(b + "\n" for b in bad))
-            write_text_atomic(path, "".join(k + "\n" for k in keep))
+            with qfile.open("ab") as fh:
+                fh.write(b"".join(b + b"\n" for b in bad))
+            write_text_atomic(path, "".join(k.decode("utf-8") + "\n" for k in keep))
             repaired.append({"file": name, "quarantined": len(bad), "kept": len(keep), "quarantineFile": str(qfile)})
     return {"ok": True, "repaired": repaired, "quarantinedLines": sum(r.get("quarantined", 0) for r in repaired)}
