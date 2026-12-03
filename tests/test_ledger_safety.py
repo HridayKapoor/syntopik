@@ -99,7 +99,8 @@ class TestRewriting(unittest.TestCase):
         path.write_bytes(BOM + b'{"id": "a"}\r\n\r\n{"id": "b"}\n')
         save_jsonl_atomic(path, load_jsonl(path))
         self.assertEqual(_quarantined_bytes(self.kg), b"")
-        self.assertEqual(path.read_bytes(), b'{"id": "a"}\n{"id": "b"}\n')
+        # Text-mode writes use the platform's line ending (\r\n on Windows); the content is what matters.
+        self.assertEqual(path.read_bytes().replace(b"\r\n", b"\n"), b'{"id": "a"}\n{"id": "b"}\n')
 
     def test_rewriting_twice_does_not_set_the_same_line_aside_twice(self) -> None:
         path = self.kg / "propositions.jsonl"
