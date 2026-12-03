@@ -37,7 +37,6 @@ from syntopik.fsrs_core import (  # noqa: E402
     RATING_TO_INT,
     RATING_TRANSIT,
     apply_fire_credit,
-    apply_sibling_burying,
     assess_confidence_signal,
     bkt_update,
     card_retrievability,
@@ -1045,84 +1044,44 @@ def cmd_review(args: argparse.Namespace) -> None:
 
 
 def cmd_due(args: argparse.Namespace) -> None:
+    """Print the Review Queue as JSON (the rule itself lives in `syntopik.review_queue`)."""
+    from syntopik.review_queue import build_queue
+
     kg_dir, props_file, chains_file, _queue_file, _is_default = resolve_kg_paths(getattr(args, "kg_dir", None))
-    props = load_jsonl(props_file)
     today_arg = getattr(args, "today", None)
     if today_arg and str(today_arg).strip():
-        today = str(today_arg).strip()[:10]
-        now = datetime.fromisoformat(f"{today}T12:00:00+00:00")
+        now = datetime.fromisoformat(f"{str(today_arg).strip()[:10]}T12:00:00+00:00")
     else:
         now = datetime.now(timezone.utc)
-        today = now.date().isoformat()
-    params = load_fsrs_parameters(kg_dir)
-    include_archived = bool(getattr(args, "include_archived", False))
-
-    items: list[dict[str, Any]] = []
-    for p in props:
-        if p.get("archived") is True and not include_archived:
-            continue
-        status = p.get("status", "planned")
-        due_date = p.get("nextReview")
-        is_due = status in ("misconception", "shaky") or (isinstance(due_date, str) and due_date <= today)
-        if not is_due:
-            continue
-        retr: float | None = None
-        if isinstance(p.get("fsrs"), dict):
-            try:
-                retr = round(float(card_retrievability(p["fsrs"], now, parameters=params)), 3)
-            except Exception:
-                pass
-        cues = [c for c in (p.get("cues") or []) if isinstance(c, dict)]
-        has_occ = bool(p.get("occlusion")) or any(c.get("occlusion") or c.get("kind") == "occlusion" for c in cues)
-        items.append({
-            "id": p["id"],
-            "subject": p.get("subject"),
-            "chapter": p.get("chapter"),
-            "title": p.get("title"),
-            "status": status,
-            "bktMastery": p.get("bktMastery"),
-            "nextReview": due_date,
-            "retrievability": retr,
-            "cueKind": "occlusion" if has_occ and not any(c.get("kind", "recall") != "occlusion" for c in cues) else "recall",
-            "notes": p.get("notes", ""),
-        })
-
-    items.sort(
-        key=lambda x: (
-            0 if x["status"] == "misconception" else 1 if x["status"] == "shaky" else 2,
-            x["retrievability"] if x["retrievability"] is not None else 0.5,
-            str(x["id"]),
-        )
+    compress = bool(getattr(args, "compress", False))
+    queue = build_queue(
+        load_jsonl(props_file),
+        load_jsonl(kg_dir / "revlog.jsonl"),
+        load_jsonl(chains_file) if compress else [],
+        now=now,
+        parameters=load_fsrs_parameters(kg_dir),
+        rest=bool(getattr(args, "bury_siblings", False)),
+        compress=compress,
+        include_archived=bool(getattr(args, "include_archived", False)),
     )
 
-    buried: list[dict[str, Any]] = []
-    if getattr(args, "bury_siblings", False):
-        revlog_rows = load_jsonl(kg_dir / "revlog.jsonl")
-        items, buried = apply_sibling_burying(items, revlog_rows, now=now)
-
     payload: dict[str, Any] = {
-        "today": today,
-        "dueCount": len(items),
-        "items": items[: args.limit],
+        "today": queue.today,
+        "dueCount": len(queue.due),
+        "items": queue.due[: args.limit],
     }
-
-    if getattr(args, "compress", False):
-        chains = load_jsonl(chains_file)
-        comp = compress_due_queue(items, chains)
+    if compress:
         payload.update({
             "compressed": True,
-            "originalDueCount": comp["originalCount"],
-            "dueCount": comp["compressedCount"],
-            "knockedOutCount": comp["knockedOutCount"],
-            "savingsPct": comp["savingsPct"],
-            "compressionSummary": comp["summary"],
-            "knockedOut": comp["knockedOut"],
-            "items": comp["selected"][: args.limit],
+            "originalDueCount": queue.due_before_knockouts,
+            "knockedOutCount": len(queue.knocked_out),
+            "savingsPct": queue.savings_pct,
+            "compressionSummary": queue.compression_summary,
+            "knockedOut": queue.knocked_out,
         })
-
-    if buried:
-        payload["buriedCount"] = len(buried)
-        payload["buried"] = buried
+    if queue.resting:
+        payload["buriedCount"] = len(queue.resting)
+        payload["buried"] = queue.resting
 
     print(json.dumps(payload, indent=2, ensure_ascii=False))
 
