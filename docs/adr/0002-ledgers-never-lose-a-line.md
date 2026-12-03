@@ -4,12 +4,16 @@
 
 We decided:
 
-- `load_jsonl` reads bytes, drops a leading byte-order mark, splits only on `\n`, `\r\n` and `\r` (a U+2028 inside a title no longer splits a row), and decodes each line on its own, so a bad byte spoils only its line.
-- `save_jsonl_atomic` re-reads the file under the same lock and appends every line that is not valid UTF-8 or not a JSON object, byte for byte, to `.quarantine/<file>.<timestamp>.jsonl` next to it before replacing the file. If that folder cannot be written, the lines stay at the end of the file instead.
-- `save_json_atomic` keeps a copy of a JSON file `load_json` could not read before replacing it, and `load_json` accepts a byte-order mark.
-- `ledger_check` (`syntopik doctor`) reads lines with the same `jsonl_lines` splitter, so the health check and the loader agree on what is broken.
+- One line rule, `storage.classify_jsonl_line`: a line is readable only when it is valid UTF-8 and one JSON object. `load_jsonl` reads bytes, drops a leading byte-order mark, splits only on `\n`, `\r\n` and `\r` (a U+2028 inside a title no longer splits a row) and skips any other line, so a bad byte spoils only its own line instead of crashing the command.
+- `save_jsonl_atomic` re-reads the file under the same lock and appends every unreadable line, byte for byte, to `.quarantine/<file>.<timestamp>.jsonl` next to it before replacing the file; if that folder cannot be made, to a hidden `.<file>.<timestamp>.jsonl.unreadable` beside it; if neither can be written, the lines stay at the end of the file.
+- `save_json_atomic` keeps a copy of a JSON file `load_json` could not read the same way before replacing it, and `load_json` accepts a byte-order mark.
+- `ledger_check` (`syntopik doctor`) uses the same rule, so the health check and the loader agree on what is broken.
+- The Studio app (`mcp-app/mlh-studio/src/workspace.mjs`: `readJsonl`, `writeJsonlAtomic`) mirrors the rule and the setting aside, because it rewrites `propositions.jsonl` and `chains.jsonl` without Python. Rebuild `dist/` after editing.
+- The standalone fallback loaders (used only when the `syntopik` package cannot be imported) accept a byte-order mark and otherwise keep their old behaviour.
 
 `tests/test_ledger_safety.py` holds the cases.
+
+Known gap: callers load rows before taking the lock that `save_jsonl_atomic` holds, so a valid line appended by another process in between is still overwritten. Closing it needs a load-modify-save helper under one lock.
 
 ## Considered Options
 

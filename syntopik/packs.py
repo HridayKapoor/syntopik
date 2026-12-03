@@ -105,7 +105,7 @@ except Exception:  # pragma: no cover - standalone fallback
         if not p.is_file():
             return []
         rows: list[dict[str, Any]] = []
-        for ln in p.read_text(encoding="utf-8-sig", errors="replace").splitlines():
+        for ln in p.read_text(encoding="utf-8-sig").splitlines():
             s = ln.strip()
             if not s:
                 continue

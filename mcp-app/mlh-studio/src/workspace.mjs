@@ -78,14 +78,69 @@ export function resolveKgDir(workspaceRoot) {
     : path.join(workspaceRoot, "knowledge-graph");
 }
 
+// Same line rule as syntopik/storage.py (`classify_jsonl_line`): a line is readable only when it is
+// valid UTF-8 and one JSON object; a leading byte-order mark is dropped. See docs/adr/0002.
+const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
+
+function splitJsonlLines(buf) {
+  let start = buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf ? 3 : 0;
+  const lines = [];
+  for (let i = start; i <= buf.length; i++) {
+    if (i === buf.length || buf[i] === 0x0a || buf[i] === 0x0d) {
+      if (i > start || (i < buf.length && buf[i] !== 0x0a)) lines.push(buf.subarray(start, i));
+      if (buf[i] === 0x0d && buf[i + 1] === 0x0a) i++;
+      start = i + 1;
+    }
+  }
+  return lines;
+}
+
+function classifyJsonlLine(raw) {
+  let text;
+  try {
+    text = STRICT_UTF8.decode(raw).trim();
+  } catch {
+    return { row: null, bad: true };
+  }
+  if (!text) return { row: null, bad: false };
+  try {
+    const obj = JSON.parse(text);
+    if (obj && typeof obj === "object" && !Array.isArray(obj)) return { row: obj, bad: false };
+  } catch {
+    // fall through
+  }
+  return { row: null, bad: true };
+}
+
 function writeJsonlAtomic(filePath, rows) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const content = rows.length > 0 ? `${rows.map((r) => JSON.stringify(r)).join("\n")}\n` : "";
+  // `rows` came from readJsonl, which skipped unreadable lines: set them aside byte for byte first.
+  const unreadable = fs.existsSync(filePath)
+    ? splitJsonlLines(fs.readFileSync(filePath)).filter((raw) => classifyJsonlLine(raw).bad)
+    : [];
+  let tail = Buffer.alloc(0);
+  if (unreadable.length > 0) {
+    const kept = Buffer.concat(unreadable.flatMap((raw) => [raw, Buffer.from("\n")]));
+    const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+    const name = `${path.basename(filePath, ".jsonl")}.${stamp}.jsonl`;
+    const dir = path.dirname(filePath);
+    const placed = [path.join(dir, ".quarantine", name), path.join(dir, `.${name}.unreadable`)].some((dest) => {
+      try {
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.appendFileSync(dest, kept);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    if (!placed) tail = kept;
+  }
   const tmp = path.join(
     path.dirname(filePath),
     `.${path.basename(filePath)}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`
   );
-  fs.writeFileSync(tmp, content, "utf8");
+  fs.writeFileSync(tmp, Buffer.concat([Buffer.from(content, "utf8"), tail]));
   fs.renameSync(tmp, filePath);
 }
 
@@ -812,21 +867,9 @@ export function isDueProposition(p, today) {
 
 export function readJsonl(filePath) {
   if (!fs.existsSync(filePath)) return [];
-  const raw = fs.readFileSync(filePath, "utf8");
-  const rows = [];
-  for (const line of raw.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    try {
-      const obj = JSON.parse(trimmed);
-      if (obj && typeof obj === "object" && !Array.isArray(obj)) {
-        rows.push(obj);
-      }
-    } catch {
-      // Skip malformed line gracefully
-    }
-  }
-  return rows;
+  return splitJsonlLines(fs.readFileSync(filePath))
+    .map((raw) => classifyJsonlLine(raw).row)
+    .filter(Boolean);
 }
 
 export function computeCalibrationSummary(revlog) {

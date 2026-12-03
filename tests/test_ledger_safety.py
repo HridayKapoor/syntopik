@@ -9,6 +9,7 @@ See `syntopik/storage.py` (load_jsonl, save_jsonl_atomic, load_json) and
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -26,10 +27,11 @@ BOM = b"\xef\xbb\xbf"
 
 
 def _quarantined_bytes(kg: Path) -> bytes:
+    """Everything set aside next to the ledgers: `.quarantine/*` and hidden `.*.unreadable` files."""
     qdir = kg / ".quarantine"
-    if not qdir.is_dir():
-        return b""
-    return b"".join(p.read_bytes() for p in sorted(qdir.iterdir()))
+    found = sorted(qdir.iterdir()) if qdir.is_dir() else []
+    found += sorted(kg.glob(".*.unreadable"))
+    return b"".join(p.read_bytes() for p in found)
 
 
 class TestLoading(unittest.TestCase):
@@ -49,8 +51,7 @@ class TestLoading(unittest.TestCase):
     def test_a_bad_byte_spoils_only_its_own_line(self) -> None:
         path = self.kg / "revlog.jsonl"
         path.write_bytes(b'{"id": "a"}\n{"id": "b", "note": "caf\xe9"}\n\xff\xfe{broken\n{"id": "c"}\n')
-        ids = [r["id"] for r in load_jsonl(path)]
-        self.assertEqual(ids, ["a", "b", "c"])
+        self.assertEqual([r["id"] for r in load_jsonl(path)], ["a", "c"])
 
     def test_windows_line_endings_load(self) -> None:
         path = self.kg / "chains.jsonl"
@@ -107,13 +108,24 @@ class TestRewriting(unittest.TestCase):
         save_jsonl_atomic(path, load_jsonl(path))
         self.assertEqual(_quarantined_bytes(self.kg).count(b"{broken"), 1)
 
-    def test_a_place_to_set_lines_aside_that_cannot_be_written_does_not_block_the_rewrite(self) -> None:
+    def test_when_the_quarantine_folder_cannot_be_made_lines_go_beside_the_file(self) -> None:
         path = self.kg / "propositions.jsonl"
-        path.write_bytes(b'{"id": "a"}\n{broken\n')
+        path.write_bytes(b'{"id": "a"}\n{broken\n{"id": "x", "t": "caf\xe9"}\n')
         (self.kg / ".quarantine").write_text("a file where the folder should be", encoding="utf-8")
         save_jsonl_atomic(path, load_jsonl(path) + [{"id": "b"}])
+        save_jsonl_atomic(path, load_jsonl(path))
+        save_jsonl_atomic(path, load_jsonl(path))
         self.assertEqual([r["id"] for r in load_jsonl(path)], ["a", "b"])
-        self.assertIn(b"{broken", path.read_bytes())
+        kept = _quarantined_bytes(self.kg)
+        self.assertEqual(kept.count(b"{broken"), 1)
+        self.assertEqual(kept.count(b"caf\xe9"), 1)
+
+    def test_a_json_file_that_could_not_be_read_is_kept_even_without_a_quarantine_folder(self) -> None:
+        path = self.kg / "learner-profile.json"
+        path.write_bytes(b"{bad")
+        (self.kg / ".quarantine").write_text("blocked", encoding="utf-8")
+        save_json_atomic(path, {"name": "new"})
+        self.assertIn(b"{bad", _quarantined_bytes(self.kg))
 
     def test_a_json_file_that_could_not_be_read_is_kept_before_it_is_replaced(self) -> None:
         path = self.kg / "learner-profile.json"
@@ -172,6 +184,41 @@ class TestStudyCommands(unittest.TestCase):
         self.assertIn(b'half a li', _quarantined_bytes(self.kg))
 
 
+class TestStudioCapture(unittest.TestCase):
+    """The Studio app (Node) rewrites propositions.jsonl itself; it must keep unreadable lines too."""
+
+    def test_capturing_an_idea_keeps_every_line(self) -> None:
+        import shutil
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        with tempfile.TemporaryDirectory(prefix="synt-ledger-safety-") as tmp:
+            kg = Path(tmp) / "knowledge-graph"
+            kg.mkdir()
+            (kg / "propositions.jsonl").write_bytes(
+                BOM + b'{"id": "first", "title": "First"}\n{broken\n{"id": "x", "t": "caf\xe9"}\n'
+            )
+            src = (ROOT / "mcp-app" / "mlh-studio" / "src" / "workspace.mjs").as_uri()
+            script = (
+                f"import {{ captureConcept, readJsonl }} from {json.dumps(src)};"
+                f"const ws = {json.dumps(tmp)};"
+                "captureConcept(ws, { title: 'Brand new idea', statement: 'Something to remember.' });"
+                "console.log(JSON.stringify(readJsonl(ws + '/knowledge-graph/propositions.jsonl').map((p) => p.id)));"
+            )
+            env = {k: v for k, v in os.environ.items() if not k.startswith(("SYNT_", "MLH_"))}
+            env["PATH"] = os.environ.get("PATH", "")
+            proc = subprocess.run([node, "--input-type=module", "-e", script], cwd=tmp, env=env,
+                                  capture_output=True, text=True, timeout=120, check=False)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            ids = json.loads(proc.stdout.strip().splitlines()[-1])
+            self.assertEqual(ids[0], "first")
+            self.assertEqual(len(ids), 2)
+            kept = _quarantined_bytes(kg)
+            self.assertIn(b"{broken", kept)
+            self.assertIn(b"caf\xe9", kept)
+
+
 class TestPocketTimestamps(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory(prefix="synt-ledger-safety-")
@@ -192,12 +239,15 @@ class TestPocketTimestamps(unittest.TestCase):
             "reviews": [
                 {"reviewId": "r1", "propId": "p", "rating": "good", "reviewedAt": "yesterday at 9"},
                 {"reviewId": "r2", "propId": "p", "rating": "good", "ts": "2026-12-01T08:00:00Z"},
+                {"reviewId": "r3", "propId": "p", "rating": "good", "ts": 1764489600000},
+                {"reviewId": "r4", "propId": "p", "rating": "good", "reviewedAt": ""},
             ]
         }
         out = import_pocket_sync(self._tmp.name, payload, kg_dir=self.kg, no_sync=True)
-        self.assertEqual(out["importedCount"], 1)
-        self.assertEqual(out["unreadableTimeReviewIds"], ["r1"])
-        self.assertEqual([r["ts"] for r in load_jsonl(self.kg / "revlog.jsonl")], ["2026-12-01T08:00:00Z"])
+        self.assertEqual(out["importedCount"], 2)
+        self.assertEqual(sorted(out["unreadableTimeReviewIds"]), ["r1", "r4"])
+        times = [r["ts"] for r in load_jsonl(self.kg / "revlog.jsonl")]
+        self.assertEqual(times, ["2025-11-30T08:00:00Z", "2026-12-01T08:00:00Z"])
 
 
 if __name__ == "__main__":
