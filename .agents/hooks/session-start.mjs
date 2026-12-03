@@ -536,10 +536,14 @@ try {
 
 	for (const p of props) {
 		if (p.status in counts) counts[p.status]++;
-		if (p.status === "shaky" || p.status === "misconception") {
-			weak.push(`${p.id} (${p.status})`);
-		} else if (typeof p.nextReview === "string" && p.nextReview <= today) {
-			due.push(`${p.id} (due ${p.nextReview})`);
+		// Same Live + Due rule as syntopik/review_queue.py (ADR-0001); kept inline so the hook runs from any install.
+		if (!p || !String(p.id ?? "").trim() || p.suspended || p.archived) continue;
+		const status = String(p.status || "planned").trim().toLowerCase();
+		const next = typeof p.nextReview === "string" ? p.nextReview.trim().slice(0, 10) : "";
+		if (status === "shaky" || status === "misconception") {
+			weak.push(`${p.id} (${status})`);
+		} else if (next !== "" && next <= today) {
+			due.push(`${p.id} (due ${next})`);
 		}
 	}
 

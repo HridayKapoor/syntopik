@@ -146,7 +146,10 @@ class TestEverySurfaceAgrees(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls._tmp = tempfile.TemporaryDirectory()
         cls.ws = Path(cls._tmp.name)
-        cls.env = {**os.environ, "SYNT_WORKSPACE": str(cls.ws), "PYTHONPATH": str(ROOT)}
+        # Hooks change output format inside a host agent; scrub its markers like tests/_helpers.py does.
+        host_vars = ("CLAUDECODE", "CLAUDE_PROJECT_DIR", "CLAUDE_PLUGIN_ROOT", "CODEX_HOME")
+        cls.env = {k: v for k, v in os.environ.items() if k not in host_vars}
+        cls.env.update({"SYNT_WORKSPACE": str(cls.ws), "PYTHONPATH": str(ROOT)})
         subprocess.run([sys.executable, "-B", "-m", "syntopik", "init"], cwd=cls.ws, env=cls.env,
                        capture_output=True, text=True, timeout=60, check=True)
         now = datetime.now(timezone.utc)
@@ -160,11 +163,21 @@ class TestEverySurfaceAgrees(unittest.TestCase):
             prop("wrapped-up", nextReview=yesterday, archived=True),
             prop("just-reviewed", nextReview=yesterday),
             prop("future", nextReview=(today + timedelta(days=5)).isoformat()),
+            prop("step-1", status="shaky"),
+            prop("step-2", status="shaky"),
+            prop("whole-proof", status="shaky"),
+            prop("brand-new", nextReview=None, status="planned"),
+            prop("paused-new", nextReview=None, status="planned", suspended=True),
         ])
         _write_jsonl(kg / "revlog.jsonl", [
             {"propId": "just-reviewed", "ts": (now - timedelta(minutes=5)).isoformat(), "rating": 3},
         ])
-        _write_jsonl(kg / "chains.jsonl", [])
+        subprocess.run([sys.executable, "-B", "-m", "syntopik", "profile", "calibrate", "--json"], cwd=cls.ws,
+                       env=cls.env, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL, check=True)
+        _write_jsonl(kg / "chains.jsonl", [
+            {"from": "step-1", "to": "whole-proof", "relation": "implies"},
+            {"from": "step-2", "to": "whole-proof", "relation": "implies"},
+        ])
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -178,8 +191,134 @@ class TestEverySurfaceAgrees(unittest.TestCase):
         proc = self.run_cli("review", "--json")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         data = json.loads(proc.stdout)
-        self.assertEqual(data["dueCount"], 2)
-        self.assertEqual(sorted(it["id"] for it in data["items"]), ["later-today", "past"])
+        self.assertEqual(data["dueCount"], 3)
+        self.assertEqual(sorted(it["id"] for it in data["items"]), ["later-today", "past", "whole-proof"])
+        self.assertEqual(data["knockedOutCount"], 2)
+
+    def test_report_due_now_is_the_review_count_and_names_the_knock_outs(self) -> None:
+        proc = self.run_cli("report", "--json")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        due = json.loads(proc.stdout)["due"]
+        self.assertEqual(due["now"], 3)
+        self.assertEqual(due["knockedOut"], 2)
+        text = self.run_cli("report").stdout
+        self.assertIn("3 now", text)
+        self.assertIn("2 covered by harder ideas", text)
+
+    def test_next_move_points_at_the_first_card_review_will_show(self) -> None:
+        from syntopik.brainstem import plan_next_move
+
+        res = plan_next_move(self.ws)
+        self.assertTrue(res.get("ok"), res)
+        blob = json.dumps(res)
+        self.assertIn("whole-proof", blob)
+        self.assertIn("knocks out 2 prereqs", blob)
+
+    def test_mcp_frontier_gives_the_review_count_and_the_knocked_out_ids(self) -> None:
+        from syntopik.mcp_http import _handle_get_frontier
+
+        res = _handle_get_frontier(self.ws, {})
+        data = res.get("structuredContent") or json.loads(res["content"][0]["text"])
+        self.assertEqual(data["dueCount"], 3)
+        self.assertEqual(sorted(data["knockedOutIds"]), ["step-1", "step-2"])
+        self.assertEqual(sorted(it["id"] for it in data["dueItems"]), ["later-today", "past", "whole-proof"])
+
+    def test_catch_up_plan_leaves_paused_and_wrapped_up_ideas_alone(self) -> None:
+        proc = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "scripts" / "srs_engine.py"), "recover", "--kg-dir",
+             str(self.ws / "knowledge-graph"), "--no-sync"],
+            capture_output=True, text=True, timeout=120, check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        blob = proc.stdout
+        self.assertNotIn("wrapped-up", blob)
+        self.assertNotIn("paused", blob)
+        self.assertIn("step-1", blob)
+
+    def test_web_dashboard_counts_the_same_due_propositions(self) -> None:
+        from syntopik.server import _build_python_fallback_state
+
+        kg = self.ws / "knowledge-graph"
+        _state, hub = _build_python_fallback_state(self.ws, kg, self.ws / "chapters")
+        ids = sorted(it["id"] for it in hub["dueItems"])
+        # The dashboard lists every Due proposition (before resting and knock-outs), never paused or wrapped-up ones.
+        self.assertEqual(ids, ["just-reviewed", "later-today", "past", "step-1", "step-2", "whole-proof"])
+
+    def test_the_new_concepts_hint_counts_only_what_review_will_introduce(self) -> None:
+        from syntopik.cli import _nothing_due_lines
+
+        lines = "\n".join(_nothing_due_lines(self.ws / "knowledge-graph", datetime.now(timezone.utc).date().isoformat()))
+        self.assertIn("1 concept(s) not started yet", lines)
+
+    def run_node(self, script: str) -> dict:
+        import shutil
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        proc = subprocess.run([node, "--input-type=module", "-e", script], cwd=ROOT, env=self.env,
+                              capture_output=True, text=True, timeout=120, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(proc.stdout)
+
+    def test_studio_frontier_matches_review(self) -> None:
+        src = (ROOT / "mcp-app" / "mlh-studio" / "src" / "workspace.mjs").as_uri()
+        data = self.run_node(
+            f"import {{ getFrontier }} from {json.dumps(src)};"
+            f"const r = getFrontier({json.dumps(str(self.ws))});"
+            "console.log(JSON.stringify({dueCount: r.dueCount, knockedOutIds: r.knockedOutIds,"
+            " ids: (r.dueItems || []).map((d) => d.id)}));"
+        )
+        self.assertEqual(data["dueCount"], 3)
+        self.assertEqual(sorted(data["knockedOutIds"]), ["step-1", "step-2"])
+        self.assertEqual(sorted(data["ids"]), ["later-today", "past", "whole-proof"])
+
+    def test_studio_node_rule_agrees_with_the_python_rule(self) -> None:
+        from syntopik.review_queue import is_due
+        from syntopik.storage import load_jsonl
+
+        today = datetime.now(timezone.utc).date().isoformat()
+        props = load_jsonl(self.ws / "knowledge-graph" / "propositions.jsonl")
+        src = (ROOT / "mcp-app" / "mlh-studio" / "src" / "workspace.mjs").as_uri()
+        data = self.run_node(
+            f"import {{ isDueProposition }} from {json.dumps(src)};"
+            f"const props = {json.dumps(props)};"
+            f"console.log(JSON.stringify(props.filter((p) => isDueProposition(p, {json.dumps(today)})).map((p) => p.id)));"
+        )
+        self.assertEqual(sorted(data), sorted(p["id"] for p in props if is_due(p, today)))
+
+    def test_offline_dashboard_lists_the_same_due_propositions_as_the_web_dashboard(self) -> None:
+        kg = self.ws / "knowledge-graph"
+        out = self.ws / "graph-data-test.js"
+        self.run_node_script(ROOT / "scripts" / "sync-graph.mjs", "--kg-dir", str(kg),
+                             "--chapters-dir", str(self.ws / "chapters"), "--out", str(out))
+        hub = self.run_node(
+            f"import {{ createRequire }} from 'node:module'; globalThis.window = {{}};"
+            f"createRequire(import.meta.url)({json.dumps(str(out))});"
+            "console.log(JSON.stringify(window.__STUDY_HUB__));"
+        )
+        self.assertEqual(sorted(it["id"] for it in hub["dueItems"]),
+                         ["just-reviewed", "later-today", "past", "step-1", "step-2", "whole-proof"])
+
+    def test_session_greeting_never_mentions_paused_or_wrapped_up_ideas(self) -> None:
+        proc = self.run_node_script(ROOT / ".agents" / "hooks" / "session-start.mjs",
+                                    env_extra={"MLH_KG_DIR": str(self.ws / "knowledge-graph")}, stdin="{}")
+        msg = json.loads(proc.stdout)["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertIn("later-today", msg)
+        self.assertNotIn("paused", msg)
+        self.assertNotIn("wrapped-up", msg)
+
+    def run_node_script(self, script: Path, *args: str, env_extra: dict | None = None,
+                        stdin: str | None = None) -> subprocess.CompletedProcess[str]:
+        import shutil
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        proc = subprocess.run([node, str(script), *args], cwd=self.ws, env={**self.env, **(env_extra or {})},
+                              input=stdin, capture_output=True, text=True, timeout=120, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return proc
 
 
 if __name__ == "__main__":
