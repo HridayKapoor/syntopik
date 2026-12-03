@@ -4171,7 +4171,10 @@
   }
 
   function isNodeDue(n) {
-    if (n.status === "misconception" || n.status === "shaky") return true;
+    // Same Live + Due rule as syntopik/review_queue.py: paused (suspended) and wrapped-up (archived) ideas are never due.
+    if (!n || n.suspended || n.archived) return false;
+    const st = String(n.status || "planned").trim().toLowerCase();
+    if (st === "misconception" || st === "shaky") return true;
     const cd = getCountdown(n);
     return cd.overdue || cd.dueToday;
   }
