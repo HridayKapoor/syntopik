@@ -53,6 +53,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **CI on current GitHub Actions**: `actions/checkout@v5`, `actions/setup-node@v5` and `actions/setup-python@v6` (Node 24 runtime), clearing the Node 20 deprecation warning on every job.
 
 ### Fixed
+- Every screen now agrees on how many ideas are due: the progress report, `syntopik next`, the AI tutor's next-move and frontier tools, the Studio, both dashboards, the session greeting, `review --recover`, the retention forecast, energy/resume plans and the phone deck all use the same Review Queue as `syntopik review`. Paused (suspended) and wrapped-up (archived) ideas no longer count anywhere, and the report now says how many reviews were covered by harder ideas (#55–#59).
 - `syntopik review` no longer shows paused (suspended) ideas, and an idea whose next review was saved with a time of day is now due on that day. The rule for "what is due" now lives in one place, `syntopik/review_queue.py`, which the other screens will switch to next (#53, #54).
 - The study dashboard no longer scrolls sideways on phones. On a 390px-wide screen, the top-bar buttons, the activity heatmap and the exam-readiness cards used to push the page up to 201px past the edge; they now wrap or scroll inside their own box. Checked on every dashboard tab.
 - `syntopik report` no longer says a card is "due now" when `syntopik review` shows nothing due. A card you reviewed in the last 24 hours rests until tomorrow in both, and the report counts it under "more in 7 days".

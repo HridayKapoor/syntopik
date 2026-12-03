@@ -38,8 +38,6 @@ import unicodedata
 
 from syntopik import __version__
 from syntopik.fsrs_core import (
-    card_retrievability,
-    compress_due_queue,
     compute_calibration,
     detect_leeches,
     load_fsrs_parameters,
@@ -51,6 +49,7 @@ from syntopik.paths import (
     resolve_package_root,
     resolve_workspace,
 )
+from syntopik.review_queue import build_queue
 from syntopik.schemas import normalize_chain, now_iso, slugify, today_iso
 from syntopik.storage import (
     load_json,
@@ -670,47 +669,25 @@ def _handle_get_frontier(ws: Path, args: dict[str, Any]) -> dict[str, Any]:
     forks = load_jsonl(kg_dir / "forks.jsonl")
     arenas = load_jsonl(kg_dir / "arenas.jsonl")
 
-    params = load_fsrs_parameters(kg_dir)
-    raw_due: list[dict[str, Any]] = []
-    for p in props:
-        pid = str(p.get("id") or "").strip()
-        if not pid or bool(p.get("archived")) or bool(p.get("suspended")):
-            continue
-        st = str(p.get("status") or "planned").lower()
-        nr = str(p.get("nextReview") or "")[:10] if isinstance(p.get("nextReview"), str) else None
-        is_due = st in ("misconception", "shaky") or (nr is not None and nr <= today)
-        if not is_due:
-            continue
-        retr = 0.5
-        if isinstance(p.get("fsrs"), dict):
-            try:
-                retr = round(float(card_retrievability(p["fsrs"], now_dt, parameters=params)), 3)
-            except Exception:
-                retr = 0.5
-        raw_due.append(
-            {
-                "id": pid,
-                "title": str(p.get("title") or pid),
-                "subject": str(p.get("subject") or "General"),
-                "chapter": str(p.get("chapter") or ""),
-                "status": st,
-                "bktMastery": p.get("bktMastery"),
-                "retrievability": retr,
-                "nextReview": nr,
-            }
-        )
-
-    status_rank = {"misconception": 0, "shaky": 1}
-    raw_due.sort(key=lambda d: (status_rank.get(d["status"], 2), float(d.get("retrievability", 0.5)), str(d.get("nextReview") or ""), d["id"]))
-
-    due_count = len(raw_due)
-    knocked_out_ids: list[str] = []
-    if use_compress and raw_due:
-        comp = compress_due_queue(raw_due, chains)
-        due_items = list(comp.get("selected") or [])[:clean_limit]
-        knocked_out_ids = list(comp.get("knockedOutIds") or [])
-    else:
-        due_items = raw_due[:clean_limit]
+    # Same Review Queue as `syntopik review`: Live propositions only, resting for 24h, FIRe knock-outs.
+    queue = build_queue(
+        props, revlog, chains, now=now_dt, parameters=load_fsrs_parameters(kg_dir), compress=use_compress
+    )
+    due_count = len(queue.due)
+    due_items = [
+        {
+            "id": it["id"],
+            "title": str(it.get("title") or it["id"]),
+            "subject": str(it.get("subject") or "General"),
+            "chapter": str(it.get("chapter") or ""),
+            "status": it["status"],
+            "bktMastery": it.get("bktMastery"),
+            "retrievability": it["retrievability"] if it.get("retrievability") is not None else 0.5,
+            "nextReview": str(it.get("nextReview") or "")[:10] or None,
+        }
+        for it in queue.due[:clean_limit]
+    ]
+    knocked_out_ids = queue.knocked_out_ids
 
     autopilot = _load_active_autopilot(chapters_dir)
     eff_domain = autopilot["subject"] if autopilot else None

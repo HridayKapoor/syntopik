@@ -40,6 +40,7 @@ from syntopik.fsrs_core import (  # noqa: E402
     compress_due_queue,
     load_fsrs_parameters,
 )
+from syntopik.review_queue import is_due, status_of  # noqa: E402
 from syntopik.storage import (  # noqa: E402
     load_json as _load_json_safe,
     load_jsonl as _load_jsonl,
@@ -81,16 +82,11 @@ def _compute_due_items(
     params = load_fsrs_parameters(kg_dir)
     items: list[dict[str, Any]] = []
     for p in props:
-        if p.get("archived") is True:
+        if not is_due(p, today_iso):
             continue
-        pid = str(p.get("id") or "").strip()
-        if not pid:
-            continue
-        status = str(p.get("status") or "planned").lower()
+        pid = str(p["id"]).strip()
+        status = status_of(p)
         due_date = p.get("nextReview")
-        is_due = status in ("misconception", "shaky") or (isinstance(due_date, str) and due_date <= today_iso)
-        if not is_due:
-            continue
         retr: float | None = None
         if isinstance(p.get("fsrs"), dict):
             try:

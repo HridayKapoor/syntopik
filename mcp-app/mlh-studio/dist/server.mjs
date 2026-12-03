@@ -32545,6 +32545,16 @@ function loadChapterTrackers(workspaceRoot) {
   const activeChapter = trackers.find((t) => t.active) || null;
   return { chapterTrackers: trackers, activeChapter };
 }
+function isLiveProposition(p2) {
+  return Boolean(p2 && typeof p2 === "object" && String(p2.id ?? "").trim() && !p2.suspended && !p2.archived);
+}
+function isDueProposition(p2, today) {
+  if (!isLiveProposition(p2)) return false;
+  const st = String(p2.status || "planned").trim().toLowerCase();
+  if (st === "misconception" || st === "shaky") return true;
+  const nr = typeof p2.nextReview === "string" ? p2.nextReview.trim().slice(0, 10) : "";
+  return nr !== "" && nr <= today;
+}
 function readJsonl(filePath) {
   if (!fs.existsSync(filePath)) return [];
   const raw = fs.readFileSync(filePath, "utf8");
@@ -32736,8 +32746,8 @@ function loadWorkspaceState(workspaceRoot, section = "all") {
       bktCount += 1;
     }
     const nextReview = typeof p2.nextReview === "string" ? p2.nextReview : null;
-    const isDue = st === "misconception" || st === "shaky" || nextReview !== null && nextReview <= today || st === "planned";
-    const urgency = st === "misconception" ? 0 : st === "shaky" ? 1 : nextReview && nextReview <= today ? 2 : st === "planned" ? 3 : 4;
+    const isDue = isDueProposition(p2, today) || st === "planned" && isLiveProposition(p2);
+    const urgency = st === "misconception" ? 0 : st === "shaky" ? 1 : isDue && st !== "planned" ? 2 : st === "planned" ? 3 : 4;
     const cue = selectWeightedCue(p2);
     const { media, occlusion } = resolveCardMedia(workspaceRoot, p2, cue);
     flashcards.push({
@@ -33217,7 +33227,7 @@ function getFrontier(workspaceRoot, { limit = 10, compress = true } = {}) {
   if (srsScript && propositions.length > 0) {
     const pyBin = resolvePythonBin(workspaceRoot);
     const runDue = (withCompress) => {
-      const argv = ["-B", srsScript, "--kg-dir", kgDir, "due", "--limit", String(cleanLimit)];
+      const argv = ["-B", srsScript, "--kg-dir", kgDir, "due", "--bury-siblings", "--limit", String(cleanLimit)];
       if (withCompress) argv.push("--compress");
       const out = execFileSync(pyBin, argv, {
         cwd: fs.existsSync(workspaceRoot) ? workspaceRoot : process.cwd(),
@@ -33231,7 +33241,7 @@ function getFrontier(workspaceRoot, { limit = 10, compress = true } = {}) {
       if (Array.isArray(parsed?.items)) {
         dueItems = parsed.items;
         dueCount = Number(parsed.dueCount ?? parsed.items.length);
-        knockedOutIds = Array.isArray(parsed.knockedOutIds) ? parsed.knockedOutIds : Array.isArray(parsed.compressedOut) ? parsed.compressedOut : [];
+        knockedOutIds = Array.isArray(parsed.knockedOut) ? parsed.knockedOut.map((k) => String(k?.id ?? "")).filter(Boolean) : [];
       }
     } catch (err) {
       const stderr = String(err?.stderr || err?.message || "");
@@ -33251,16 +33261,12 @@ function getFrontier(workspaceRoot, { limit = 10, compress = true } = {}) {
     }
   }
   if (dueItems === null) {
-    const rawDue = propositions.filter((p2) => {
-      const st = String(p2.status || "planned");
-      const nr = typeof p2.nextReview === "string" ? p2.nextReview : null;
-      return st === "misconception" || st === "shaky" || nr !== null && nr <= today;
-    }).map((p2) => ({
+    const rawDue = propositions.filter((p2) => isDueProposition(p2, today)).map((p2) => ({
       id: p2.id,
       title: p2.title || p2.id,
       subject: p2.subject || "General",
       chapter: p2.chapter || "",
-      status: p2.status || "planned",
+      status: String(p2.status || "planned").trim().toLowerCase(),
       bktMastery: typeof p2.bktMastery === "number" ? p2.bktMastery : null,
       nextReview: p2.nextReview || null,
       notes: p2.notes || ""

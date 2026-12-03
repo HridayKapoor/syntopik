@@ -23,13 +23,14 @@ from typing import Any
 
 from syntopik.evidence import compute_evidence_summary
 from syntopik.forks import list_due_forks
-from syntopik.fsrs_core import apply_sibling_burying, card_retrievability, compress_due_queue, load_fsrs_parameters
+from syntopik.fsrs_core import load_fsrs_parameters
 from syntopik.ingest import detect_source_type, ingest_auto
 from syntopik.interleave import get_interleave_stats
 from syntopik.isomorphism import build_bijection_opener
 from syntopik.learner_model import compile_teaching_policy, load_profile
 from syntopik.paths import resolve_chapters_dir, resolve_kg_dir, resolve_workspace
 from syntopik.readiness import detect_taper_mode
+from syntopik.review_queue import build_queue
 from syntopik.root_cause import find_blast_radius, select_diagnostic_probe
 from syntopik.schemas import LEVEL_RANK, normalize_level_soft, now_iso, slugify
 from syntopik.storage import load_json, load_jsonl, save_json_atomic
@@ -239,47 +240,27 @@ def _compute_compressed_due(
     now_dt: datetime,
     revlog: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    today_str = now_dt.date().isoformat()
-    params = load_fsrs_parameters(kg_dir)
-    due_items: list[dict[str, Any]] = []
-    for p in props:
-        pid = str(p.get("id") or "").strip()
-        if not pid or bool(p.get("archived")) or bool(p.get("suspended")):
-            continue
-        status = str(p.get("status") or "planned").lower()
-        due_date = p.get("nextReview")
-        is_due = status in ("misconception", "shaky") or (isinstance(due_date, str) and due_date <= today_str)
-        if not is_due:
-            continue
-        retr = 0.5
-        if isinstance(p.get("fsrs"), dict):
-            try:
-                retr = round(float(card_retrievability(p["fsrs"], now_dt, parameters=params)), 3)
-            except Exception:
-                retr = 0.5
-        due_items.append(
-            {
-                "id": pid,
-                "title": str(p.get("title") or pid),
-                "subject": str(p.get("subject") or "General"),
-                "chapter": str(p.get("chapter") or ""),
-                "status": status,
-                "nextReview": due_date,
-                "retrievability": retr,
-            }
-        )
-    due_items.sort(
-        key=lambda x: (
-            0 if x["status"] == "misconception" else 1 if x["status"] == "shaky" else 2,
-            x["retrievability"],
-            x["id"],
-        )
-    )
-    if revlog:
-        # Same rule as `syntopik review`: a concept reviewed in the last 24h is buried, so the
-        # brainstem never points at a card the review queue is hiding.
-        due_items, _buried = apply_sibling_burying(due_items, revlog, now=now_dt)
-    return compress_due_queue(due_items, chains)
+    """The Review Queue `syntopik review` shows, in the `compress_due_queue` result shape."""
+    queue = build_queue(props, revlog or [], chains, now=now_dt, parameters=load_fsrs_parameters(kg_dir))
+    selected = [
+        {
+            **it,
+            "title": str(it.get("title") or it["id"]),
+            "subject": str(it.get("subject") or "General"),
+            "chapter": str(it.get("chapter") or ""),
+            "retrievability": it["retrievability"] if it.get("retrievability") is not None else 0.5,
+        }
+        for it in queue.due
+    ]
+    return {
+        "selected": selected,
+        "knockedOut": queue.knocked_out,
+        "originalCount": queue.due_before_knockouts,
+        "compressedCount": len(queue.due),
+        "knockedOutCount": len(queue.knocked_out),
+        "savingsPct": queue.savings_pct,
+        "summary": queue.compression_summary,
+    }
 
 
 def _compact_policy(policy: dict[str, Any]) -> dict[str, Any]:

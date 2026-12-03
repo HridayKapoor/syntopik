@@ -18,7 +18,8 @@ from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from syntopik.fsrs_core import apply_sibling_burying
+from syntopik.fsrs_core import load_fsrs_parameters
+from syntopik.review_queue import build_queue, is_due, is_live, review_date
 from syntopik.storage import load_jsonl
 
 __all__ = ["build_progress_report", "render_report_lines", "render_report_markdown"]
@@ -134,25 +135,21 @@ def build_progress_report(
 
     # Mastery & due load (current state of the graph)
     props_by_id = {str(p["id"]): p for p in props}
-    live = [p for p in props if not p.get("archived") and not p.get("suspended")]
+    live = [p for p in props if is_live(p)]
     status_counts = Counter(str(p.get("status") or "planned").lower() for p in live)
-    today_s = today.isoformat()
+    # The Review Queue is the same one `syntopik review` shows, so "due now" is exactly what review will ask.
+    queue = build_queue(
+        props,
+        revlog,
+        load_jsonl(kg / "chains.jsonl"),
+        now=now_dt,
+        parameters=load_fsrs_parameters(kg),
+    )
+    due_now = len(queue.due)
     week_s = (today + timedelta(days=7)).isoformat()
-    due_list: list[dict[str, Any]] = []
-    due_week = 0
-    for p in live:
-        st = str(p.get("status") or "planned").lower()
-        nr = p.get("nextReview")
-        if st in ("misconception", "shaky") or (isinstance(nr, str) and nr[:10] <= today_s):
-            due_list.append({"id": str(p["id"])})
-        elif isinstance(nr, str) and nr[:10] <= week_s:
-            due_week += 1
-    # Same rule as `syntopik review`: a card reviewed in the last 24 hours rests until tomorrow,
-    # so the report never says something is due that the review queue will not show.
-    past_rows = [r for r in revlog if (_row_ts(r) or now_dt) <= now_dt]
-    due_kept, due_rested = apply_sibling_burying(due_list, past_rows, now=now_dt)
-    due_now = len(due_kept)
-    due_week += len(due_rested)
+    due_week = len(queue.resting) + sum(
+        1 for p in live if not is_due(p, queue.today) and (review_date(p) or "9999") <= week_s
+    )
 
     chapters: dict[str, Counter[str]] = defaultdict(Counter)
     for p in live:
@@ -221,7 +218,7 @@ def build_progress_report(
             },
             "solidPct": round(status_counts.get("solid", 0) / len(live), 3) if live else None,
         },
-        "due": {"now": due_now, "next7Days": due_week},
+        "due": {"now": due_now, "next7Days": due_week, "knockedOut": len(queue.knocked_out)},
         "chapters": chapter_rows[: max(top_n, 1)],
         "struggling": struggling,
         "mistakes": {"count": len(win_mistakes), "byCategory": dict(mistake_cats.most_common())},
@@ -255,7 +252,12 @@ def render_report_lines(rep: dict[str, Any]) -> list[str]:
         + f" ({cur['matureReviews']} mature review(s))",
         f"  Mastery        : {m['byStatus'].get('solid', 0)}/{m['total']} solid ({_pct(m['solidPct'])}), "
         f"{m['byStatus'].get('shaky', 0)} shaky, {m['byStatus'].get('misconception', 0)} misconception",
-        f"  Due            : {rep['due']['now']} now, {rep['due']['next7Days']} more in 7 days",
+        f"  Due            : {rep['due']['now']} now, {rep['due']['next7Days']} more in 7 days"
+        + (
+            f" ({rep['due']['knockedOut']} covered by harder ideas)"
+            if rep["due"].get("knockedOut")
+            else ""
+        ),
         f"  Mistakes       : {rep['mistakes']['count']} logged"
         + (
             " (" + ", ".join(f"{k} {v}" for k, v in list(rep["mistakes"]["byCategory"].items())[:3]) + ")"

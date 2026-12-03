@@ -44,6 +44,7 @@ from syntopik.paths import (
     resolve_workspace,
     sync_hub,
 )
+from syntopik.review_queue import build_queue, live_props, review_date
 from syntopik.storage import (
     load_json,
     load_jsonl,
@@ -386,16 +387,12 @@ def _nothing_due_lines(kg_dir: Path, today: str) -> list[str]:
         props = load_jsonl(kg_dir / "propositions.jsonl")
     except (OSError, ValueError):
         return []
-    unstarted = 0
     upcoming: dict[str, int] = {}
-    for p in props:
-        if not isinstance(p, dict) or p.get("archived") is True:
-            continue
-        nxt = p.get("nextReview")
-        if isinstance(nxt, str) and nxt[:10] > today:
-            upcoming[nxt[:10]] = upcoming.get(nxt[:10], 0) + 1
-        elif not isinstance(nxt, str) or not nxt.strip():
-            unstarted += 1
+    for p in live_props(props):
+        nxt = review_date(p)
+        if nxt is not None and nxt > today:
+            upcoming[nxt] = upcoming.get(nxt, 0) + 1
+    unstarted = len(build_queue(props, now=_noon_utc(today), rest=False, compress=False).new)
     out: list[str] = []
     if upcoming:
         first = min(upcoming)
@@ -403,6 +400,10 @@ def _nothing_due_lines(kg_dir: Path, today: str) -> list[str]:
     if unstarted:
         out.append(f"  {unstarted} concept(s) not started yet. `syntopik review --tui` starts them as flashcards, or `syntopik next` picks a lesson.")
     return out
+
+
+def _noon_utc(day: str) -> datetime:
+    return datetime.fromisoformat(f"{day[:10]}T12:00:00+00:00")
 
 
 def _with_empty_hint(lines: list[str], kg_dir: Path) -> list[str]:
@@ -785,18 +786,13 @@ def _run_srs_json(ws: Path, pkg_root: Path, srs_args: list[str]) -> tuple[int, d
 
 
 def _unstarted_items(kg_dir: Path, limit: int, exclude: set[str]) -> list[dict[str, Any]]:
-    """Concepts never reviewed yet (no `nextReview`), in the order they were added, like new cards in Anki."""
+    """New propositions (never reviewed), in the order they were added, like new cards in Anki."""
     if limit <= 0:
         return []
     out: list[dict[str, Any]] = []
-    for p in load_jsonl(kg_dir / "propositions.jsonl"):
-        if not isinstance(p, dict) or p.get("archived") is True or p.get("suspended"):
-            continue
-        pid = str(p.get("id") or "").strip()
-        nxt = p.get("nextReview")
-        if not pid or pid in exclude or (isinstance(nxt, str) and nxt.strip()):
-            continue
-        if not (p.get("cues") or p.get("statement") or p.get("prompt")):
+    for p in build_queue(load_jsonl(kg_dir / "propositions.jsonl"), rest=False, compress=False).new:
+        pid = str(p["id"]).strip()
+        if pid in exclude:
             continue
         out.append({"id": pid, "title": p.get("title"), "chapter": p.get("chapter"), "status": "new"})
         if len(out) >= limit:

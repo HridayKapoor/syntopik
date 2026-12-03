@@ -796,6 +796,20 @@ export function loadChapterTrackers(workspaceRoot) {
   return { chapterTrackers: trackers, activeChapter };
 }
 
+/** Live = has an id, not Suspended, not Archived (GLOSSARY.md). Mirrors syntopik/review_queue.py. */
+export function isLiveProposition(p) {
+  return Boolean(p && typeof p === "object" && String(p.id ?? "").trim() && !p.suspended && !p.archived);
+}
+
+/** Due = Live and (misconception/shaky, or nextReview's date is today or earlier). Mirrors syntopik/review_queue.py. */
+export function isDueProposition(p, today) {
+  if (!isLiveProposition(p)) return false;
+  const st = String(p.status || "planned").trim().toLowerCase();
+  if (st === "misconception" || st === "shaky") return true;
+  const nr = typeof p.nextReview === "string" ? p.nextReview.trim().slice(0, 10) : "";
+  return nr !== "" && nr <= today;
+}
+
 export function readJsonl(filePath) {
   if (!fs.existsSync(filePath)) return [];
   const raw = fs.readFileSync(filePath, "utf8");
@@ -1026,13 +1040,9 @@ export function loadWorkspaceState(workspaceRoot, section = "all") {
       bktCount += 1;
     }
     const nextReview = typeof p.nextReview === "string" ? p.nextReview : null;
-    const isDue =
-      st === "misconception" ||
-      st === "shaky" ||
-      (nextReview !== null && nextReview <= today) ||
-      st === "planned";
+    const isDue = isDueProposition(p, today) || (st === "planned" && isLiveProposition(p));
     const urgency =
-      st === "misconception" ? 0 : st === "shaky" ? 1 : nextReview && nextReview <= today ? 2 : st === "planned" ? 3 : 4;
+      st === "misconception" ? 0 : st === "shaky" ? 1 : isDue && st !== "planned" ? 2 : st === "planned" ? 3 : 4;
     const cue = selectWeightedCue(p);
     const { media, occlusion } = resolveCardMedia(workspaceRoot, p, cue);
     flashcards.push({
@@ -1608,7 +1618,8 @@ export function getFrontier(workspaceRoot, { limit = 10, compress = true } = {})
   if (srsScript && propositions.length > 0) {
     const pyBin = resolvePythonBin(workspaceRoot);
     const runDue = (withCompress) => {
-      const argv = ["-B", srsScript, "--kg-dir", kgDir, "due", "--limit", String(cleanLimit)];
+      // `--bury-siblings` = Resting: same 24h rule as `syntopik review` (GLOSSARY.md).
+      const argv = ["-B", srsScript, "--kg-dir", kgDir, "due", "--bury-siblings", "--limit", String(cleanLimit)];
       if (withCompress) argv.push("--compress");
       const out = execFileSync(pyBin, argv, {
         cwd: fs.existsSync(workspaceRoot) ? workspaceRoot : process.cwd(),
@@ -1622,11 +1633,9 @@ export function getFrontier(workspaceRoot, { limit = 10, compress = true } = {})
       if (Array.isArray(parsed?.items)) {
         dueItems = parsed.items;
         dueCount = Number(parsed.dueCount ?? parsed.items.length);
-        knockedOutIds = Array.isArray(parsed.knockedOutIds)
-          ? parsed.knockedOutIds
-          : Array.isArray(parsed.compressedOut)
-            ? parsed.compressedOut
-            : [];
+        knockedOutIds = Array.isArray(parsed.knockedOut)
+          ? parsed.knockedOut.map((k) => String(k?.id ?? "")).filter(Boolean)
+          : [];
       }
     } catch (err) {
       const stderr = String(err?.stderr || err?.message || "");
@@ -1648,17 +1657,13 @@ export function getFrontier(workspaceRoot, { limit = 10, compress = true } = {})
 
   if (dueItems === null) {
     const rawDue = propositions
-      .filter((p) => {
-        const st = String(p.status || "planned");
-        const nr = typeof p.nextReview === "string" ? p.nextReview : null;
-        return st === "misconception" || st === "shaky" || (nr !== null && nr <= today);
-      })
+      .filter((p) => isDueProposition(p, today))
       .map((p) => ({
         id: p.id,
         title: p.title || p.id,
         subject: p.subject || "General",
         chapter: p.chapter || "",
-        status: p.status || "planned",
+        status: String(p.status || "planned").trim().toLowerCase(),
         bktMastery: typeof p.bktMastery === "number" ? p.bktMastery : null,
         nextReview: p.nextReview || null,
         notes: p.notes || "",

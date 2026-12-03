@@ -52,6 +52,11 @@ def is_live(prop: Any, *, include_archived: bool = False) -> bool:
     return include_archived or not prop.get("archived")
 
 
+def live_props(props: Iterable[Any]) -> list[dict[str, Any]]:
+    """Only the Live propositions (for callers that schedule or count, like recover and forecast)."""
+    return [p for p in props if is_live(p)]
+
+
 def status_of(prop: dict[str, Any]) -> str:
     return str(prop.get("status") or "planned").strip().lower()
 

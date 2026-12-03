@@ -772,6 +772,16 @@ function getStabilityDays(node) {
 	return typeof raw === "number" && Number.isFinite(raw) ? raw : null;
 }
 
+// The Review Queue's Live + Due rule, mirroring syntopik/review_queue.py (ADR-0001). Kept inline because this
+// script is copied on its own into wheels and plugin caches; tests/test_review_queue.py checks both agree.
+function isDueProposition(p, today) {
+	if (!p || typeof p !== "object" || !String(p.id ?? "").trim() || p.suspended || p.archived) return false;
+	const status = String(p.status || "planned").trim().toLowerCase();
+	if (status === "misconception" || status === "shaky") return true;
+	const next = typeof p.nextReview === "string" ? p.nextReview.trim().slice(0, 10) : "";
+	return next !== "" && next <= today;
+}
+
 function getNextReviewDate(node) {
 	if (typeof node.nextReview === "string" && node.nextReview.trim()) {
 		return node.nextReview.trim().slice(0, 10);
@@ -913,18 +923,13 @@ function computeStats(
 
 		const nextReview = getNextReviewDate(p);
 		const stabilityDays = getStabilityDays(p);
-		const isDue =
-			status === "misconception" ||
-			status === "shaky" ||
-			(nextReview !== null && nextReview <= today);
-
-		if (isDue) {
+		if (isDueProposition(p, today)) {
 			dueItems.push({
 				id: p.id,
 				title: p.title || p.id,
 				subject: p.subject || "General",
 				chapter: p.chapter || "",
-				status,
+				status: String(status).trim().toLowerCase(),
 				bktMastery: bkt,
 				stabilityDays,
 				nextReview,
