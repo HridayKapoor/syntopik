@@ -44,7 +44,7 @@ from syntopik.paths import (
     resolve_workspace,
     sync_hub,
 )
-from syntopik.review_queue import build_queue, live_props, load_queue, review_date
+from syntopik.review_queue import build_queue, live_props, review_date
 from syntopik.storage import (
     load_json,
     load_jsonl,
@@ -790,7 +790,7 @@ def _unstarted_items(kg_dir: Path, limit: int, exclude: set[str]) -> list[dict[s
     if limit <= 0:
         return []
     out: list[dict[str, Any]] = []
-    for p in load_queue(kg_dir, rest=False, compress=False).new:
+    for p in build_queue(load_jsonl(kg_dir / "propositions.jsonl"), rest=False, compress=False).new:
         pid = str(p["id"]).strip()
         if pid in exclude:
             continue

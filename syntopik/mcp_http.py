@@ -675,7 +675,16 @@ def _handle_get_frontier(ws: Path, args: dict[str, Any]) -> dict[str, Any]:
     )
     due_count = len(queue.due)
     due_items = [
-        {k: it.get(k) for k in ("id", "title", "subject", "chapter", "status", "bktMastery", "retrievability", "nextReview")}
+        {
+            "id": it["id"],
+            "title": str(it.get("title") or it["id"]),
+            "subject": str(it.get("subject") or "General"),
+            "chapter": str(it.get("chapter") or ""),
+            "status": it["status"],
+            "bktMastery": it.get("bktMastery"),
+            "retrievability": it["retrievability"] if it.get("retrievability") is not None else 0.5,
+            "nextReview": str(it.get("nextReview") or "")[:10] or None,
+        }
         for it in queue.due[:clean_limit]
     ]
     knocked_out_ids = queue.knocked_out_ids

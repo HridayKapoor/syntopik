@@ -1257,7 +1257,7 @@ def _select_pocket_cards(
     for p in props:
         if not isinstance(p, dict) or not p.get("id"):
             continue
-        if p.get("archived") is True or p.get("suspended") is True:
+        if p.get("archived") or p.get("suspended"):
             continue
         p_chap = str(p.get("chapter") or "").lower()
         p_subj = str(p.get("subject") or "").lower()

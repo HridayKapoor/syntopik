@@ -32747,7 +32747,7 @@ function loadWorkspaceState(workspaceRoot, section = "all") {
     }
     const nextReview = typeof p2.nextReview === "string" ? p2.nextReview : null;
     const isDue = isDueProposition(p2, today) || st === "planned" && isLiveProposition(p2);
-    const urgency = st === "misconception" ? 0 : st === "shaky" ? 1 : nextReview && nextReview <= today ? 2 : st === "planned" ? 3 : 4;
+    const urgency = st === "misconception" ? 0 : st === "shaky" ? 1 : isDue && st !== "planned" ? 2 : st === "planned" ? 3 : 4;
     const cue = selectWeightedCue(p2);
     const { media, occlusion } = resolveCardMedia(workspaceRoot, p2, cue);
     flashcards.push({

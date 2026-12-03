@@ -535,6 +535,7 @@ try {
 	const weak = [];
 
 	for (const p of props) {
+		if (!p || typeof p !== "object") continue;
 		if (p.status in counts) counts[p.status]++;
 		// Same Live + Due rule as syntopik/review_queue.py (ADR-0001); kept inline so the hook runs from any install.
 		if (!p || !String(p.id ?? "").trim() || p.suspended || p.archived) continue;

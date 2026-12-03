@@ -242,8 +242,18 @@ def _compute_compressed_due(
 ) -> dict[str, Any]:
     """The Review Queue `syntopik review` shows, in the `compress_due_queue` result shape."""
     queue = build_queue(props, revlog or [], chains, now=now_dt, parameters=load_fsrs_parameters(kg_dir))
+    selected = [
+        {
+            **it,
+            "title": str(it.get("title") or it["id"]),
+            "subject": str(it.get("subject") or "General"),
+            "chapter": str(it.get("chapter") or ""),
+            "retrievability": it["retrievability"] if it.get("retrievability") is not None else 0.5,
+        }
+        for it in queue.due
+    ]
     return {
-        "selected": queue.due,
+        "selected": selected,
         "knockedOut": queue.knocked_out,
         "originalCount": queue.due_before_knockouts,
         "compressedCount": len(queue.due),

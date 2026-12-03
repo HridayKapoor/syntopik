@@ -929,7 +929,7 @@ function computeStats(
 				title: p.title || p.id,
 				subject: p.subject || "General",
 				chapter: p.chapter || "",
-				status,
+				status: String(status).trim().toLowerCase(),
 				bktMastery: bkt,
 				stabilityDays,
 				nextReview,

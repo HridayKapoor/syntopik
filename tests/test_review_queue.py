@@ -168,6 +168,9 @@ class TestEverySurfaceAgrees(unittest.TestCase):
             prop("whole-proof", status="shaky"),
             prop("brand-new", nextReview=None, status="planned"),
             prop("paused-new", nextReview=None, status="planned", suspended=True),
+            prop("caps-status", status="Shaky", nextReview=(today + timedelta(days=9)).isoformat()),
+            prop("blank-date", nextReview="  ", status="solid"),
+            {"status": "shaky", "title": "row without an id"},
         ])
         _write_jsonl(kg / "revlog.jsonl", [
             {"propId": "just-reviewed", "ts": (now - timedelta(minutes=5)).isoformat(), "rating": 3},
@@ -191,18 +194,18 @@ class TestEverySurfaceAgrees(unittest.TestCase):
         proc = self.run_cli("review", "--json")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         data = json.loads(proc.stdout)
-        self.assertEqual(data["dueCount"], 3)
-        self.assertEqual(sorted(it["id"] for it in data["items"]), ["later-today", "past", "whole-proof"])
+        self.assertEqual(data["dueCount"], 4)
+        self.assertEqual(sorted(it["id"] for it in data["items"]), ["caps-status", "later-today", "past", "whole-proof"])
         self.assertEqual(data["knockedOutCount"], 2)
 
     def test_report_due_now_is_the_review_count_and_names_the_knock_outs(self) -> None:
         proc = self.run_cli("report", "--json")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         due = json.loads(proc.stdout)["due"]
-        self.assertEqual(due["now"], 3)
+        self.assertEqual(due["now"], 4)
         self.assertEqual(due["knockedOut"], 2)
         text = self.run_cli("report").stdout
-        self.assertIn("3 now", text)
+        self.assertIn("4 now", text)
         self.assertIn("2 covered by harder ideas", text)
 
     def test_next_move_points_at_the_first_card_review_will_show(self) -> None:
@@ -219,9 +222,9 @@ class TestEverySurfaceAgrees(unittest.TestCase):
 
         res = _handle_get_frontier(self.ws, {})
         data = res.get("structuredContent") or json.loads(res["content"][0]["text"])
-        self.assertEqual(data["dueCount"], 3)
+        self.assertEqual(data["dueCount"], 4)
         self.assertEqual(sorted(data["knockedOutIds"]), ["step-1", "step-2"])
-        self.assertEqual(sorted(it["id"] for it in data["dueItems"]), ["later-today", "past", "whole-proof"])
+        self.assertEqual(sorted(it["id"] for it in data["dueItems"]), ["caps-status", "later-today", "past", "whole-proof"])
 
     def test_catch_up_plan_leaves_paused_and_wrapped_up_ideas_alone(self) -> None:
         proc = subprocess.run(
@@ -242,13 +245,21 @@ class TestEverySurfaceAgrees(unittest.TestCase):
         _state, hub = _build_python_fallback_state(self.ws, kg, self.ws / "chapters")
         ids = sorted(it["id"] for it in hub["dueItems"])
         # The dashboard lists every Due proposition (before resting and knock-outs), never paused or wrapped-up ones.
-        self.assertEqual(ids, ["just-reviewed", "later-today", "past", "step-1", "step-2", "whole-proof"])
+        self.assertEqual(ids, ["caps-status", "just-reviewed", "later-today", "past", "step-1", "step-2", "whole-proof"])
+        self.assertEqual(ids, self.python_due_ids())
 
     def test_the_new_concepts_hint_counts_only_what_review_will_introduce(self) -> None:
         from syntopik.cli import _nothing_due_lines
 
         lines = "\n".join(_nothing_due_lines(self.ws / "knowledge-graph", datetime.now(timezone.utc).date().isoformat()))
-        self.assertIn("1 concept(s) not started yet", lines)
+        self.assertIn("2 concept(s) not started yet", lines)  # brand-new, blank-date
+
+    def python_due_ids(self) -> list[str]:
+        from syntopik.review_queue import is_due
+        from syntopik.storage import load_jsonl
+
+        today = datetime.now(timezone.utc).date().isoformat()
+        return sorted(p["id"] for p in load_jsonl(self.ws / "knowledge-graph" / "propositions.jsonl") if is_due(p, today))
 
     def run_node(self, script: str) -> dict:
         import shutil
@@ -269,9 +280,9 @@ class TestEverySurfaceAgrees(unittest.TestCase):
             "console.log(JSON.stringify({dueCount: r.dueCount, knockedOutIds: r.knockedOutIds,"
             " ids: (r.dueItems || []).map((d) => d.id)}));"
         )
-        self.assertEqual(data["dueCount"], 3)
+        self.assertEqual(data["dueCount"], 4)
         self.assertEqual(sorted(data["knockedOutIds"]), ["step-1", "step-2"])
-        self.assertEqual(sorted(data["ids"]), ["later-today", "past", "whole-proof"])
+        self.assertEqual(sorted(data["ids"]), ["caps-status", "later-today", "past", "whole-proof"])
 
     def test_studio_node_rule_agrees_with_the_python_rule(self) -> None:
         from syntopik.review_queue import is_due
@@ -297,16 +308,16 @@ class TestEverySurfaceAgrees(unittest.TestCase):
             f"createRequire(import.meta.url)({json.dumps(str(out))});"
             "console.log(JSON.stringify(window.__STUDY_HUB__));"
         )
-        self.assertEqual(sorted(it["id"] for it in hub["dueItems"]),
-                         ["just-reviewed", "later-today", "past", "step-1", "step-2", "whole-proof"])
+        self.assertEqual(sorted(it["id"] for it in hub["dueItems"]), self.python_due_ids())
 
     def test_session_greeting_never_mentions_paused_or_wrapped_up_ideas(self) -> None:
         proc = self.run_node_script(ROOT / ".agents" / "hooks" / "session-start.mjs",
                                     env_extra={"MLH_KG_DIR": str(self.ws / "knowledge-graph")}, stdin="{}")
         msg = json.loads(proc.stdout)["injectSteps"][0]["systemMessage"]["systemMessage"]
-        self.assertIn("later-today", msg)
-        self.assertNotIn("paused", msg)
-        self.assertNotIn("wrapped-up", msg)
+        import re
+
+        mentioned = set(re.findall(r"([a-z][a-z0-9-]+) \((?:shaky|misconception|due [0-9-]+)\)", msg))
+        self.assertEqual(sorted(mentioned), self.python_due_ids())
 
     def run_node_script(self, script: Path, *args: str, env_extra: dict | None = None,
                         stdin: str | None = None) -> subprocess.CompletedProcess[str]:
