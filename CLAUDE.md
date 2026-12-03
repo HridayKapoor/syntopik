@@ -19,3 +19,17 @@ Applies `AGENTS.md` (imported above) with native **Claude Code** bindings:
    - Offload `>15`p PDFs, bounded research, or multi-step verification to **`Agent`** (`subagent_type: "Explore"` or background worker).
 4. **Hooks (`.claude/settings.json` / `.claude-plugin/hooks.json`)**:
    - `SessionStart` injects live KG, `Active TeachingPolicy`, traps, whiteboard pins, and Autopilot state; `PostToolUse` runs `sync-graph.mjs --quiet` on ledger updates (safe inside read-only plugin caches and on Windows without POSIX-only subshells).
+
+## Agent skills
+
+### Issue tracker
+
+Issues and specs live in GitHub Issues (`HridayKapoor/syntopik`). See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default five-role vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` + `docs/adr/` at the repo root. See `docs/agents/domain.md`.
