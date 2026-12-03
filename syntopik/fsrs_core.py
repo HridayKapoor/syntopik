@@ -1289,7 +1289,7 @@ def recover_backlog(
             continue
         status = str(p.get("status") or "planned").lower()
         due_date = p.get("nextReview")
-        is_due = status in ("misconception", "shaky") or (isinstance(due_date, str) and due_date <= today_str)
+        is_due = status in ("misconception", "shaky") or (isinstance(due_date, str) and due_date.strip()[:10] <= today_str)
         if not is_due:
             continue
 

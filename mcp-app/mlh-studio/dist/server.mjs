@@ -33469,15 +33469,10 @@ function planNextMove(workspaceRoot, { energy, domain: domain2, event } = {}) {
   const coldStartDays = computeColdStartDays(rawProfile, revlog, mistakes);
   const { dueForks, dueForksCount } = loadDueForksSummary(kgDir, today);
   const { openArenasCount } = loadArenasSummary(kgDir);
-  const rawDue = propositions.filter((p2) => {
-    if (p2.archived || p2.suspended) return false;
-    const st = String(p2.status || "planned");
-    const nr = typeof p2.nextReview === "string" ? p2.nextReview : null;
-    return st === "misconception" || st === "shaky" || nr !== null && nr <= today;
-  }).map((p2) => ({
+  const rawDue = propositions.filter((p2) => isDueProposition(p2, today)).map((p2) => ({
     id: p2.id,
     title: p2.title || p2.id,
-    status: p2.status || "planned",
+    status: String(p2.status || "planned").trim().toLowerCase(),
     nextReview: p2.nextReview || null
   }));
   const comp = compressDueItemsJs(rawDue, chains);

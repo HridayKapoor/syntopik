@@ -53,6 +53,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **CI on current GitHub Actions**: `actions/checkout@v5`, `actions/setup-node@v5` and `actions/setup-python@v6` (Node 24 runtime), clearing the Node 20 deprecation warning on every job.
 
 ### Fixed
+- Three more hidden copies of the "what is due" rule now use the shared one: the graph stats (`srs_engine.py stats`), the Studio's offline next-move fallback, and `review --recover` (which missed ideas whose next review was saved with a time). A new test fails if any file starts working out "due" on its own again.
 - The study dashboard and the knowledge-graph viewer no longer count paused (suspended) or wrapped-up (archived) ideas as due, and read a status like "Shaky" the same as "shaky".
 - Every screen now agrees on how many ideas are due: the progress report, `syntopik next`, the AI tutor's next-move and frontier tools, the Studio, both dashboards, the session greeting, `review --recover`, the retention forecast, energy/resume plans and the phone deck all use the same Review Queue as `syntopik review`. Paused (suspended) and wrapped-up (archived) ideas no longer count anywhere, and the report now says how many reviews were covered by harder ideas (#55–#59).
 - `syntopik review` no longer shows paused (suspended) ideas, and an idea whose next review was saved with a time of day is now due on that day. The rule for "what is due" now lives in one place, `syntopik/review_queue.py`, which the other screens will switch to next (#53, #54).

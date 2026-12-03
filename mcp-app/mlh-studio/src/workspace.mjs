@@ -1901,16 +1901,11 @@ export function planNextMove(workspaceRoot, { energy, domain, event } = {}) {
   const { openArenasCount } = loadArenasSummary(kgDir);
 
   const rawDue = propositions
-    .filter((p) => {
-      if (p.archived || p.suspended) return false;
-      const st = String(p.status || "planned");
-      const nr = typeof p.nextReview === "string" ? p.nextReview : null;
-      return st === "misconception" || st === "shaky" || (nr !== null && nr <= today);
-    })
+    .filter((p) => isDueProposition(p, today))
     .map((p) => ({
       id: p.id,
       title: p.title || p.id,
-      status: p.status || "planned",
+      status: String(p.status || "planned").trim().toLowerCase(),
       nextReview: p.nextReview || null,
     }));
   const comp = compressDueItemsJs(rawDue, chains);
