@@ -319,6 +319,26 @@ class TestEverySurfaceAgrees(unittest.TestCase):
         mentioned = set(re.findall(r"([a-z][a-z0-9-]+) \((?:shaky|misconception|due [0-9-]+)\)", msg))
         self.assertEqual(sorted(mentioned), self.python_due_ids())
 
+    def test_dashboard_pages_count_due_ideas_with_the_same_rule(self) -> None:
+        props = [p for p in self.fixture_props() if isinstance(p, dict) and p.get("id")]
+        for page in ("dashboard.html", "knowledge-graph/viewer.html"):
+            html = (ROOT / page).read_text(encoding="utf-8")
+            funcs = []
+            for name in ("getNextReview", "parseDateUtcDays", "getTodayIso", "getCountdown", "isNodeDue"):
+                start = html.index(f"  function {name}(")
+                funcs.append(html[start:html.index("\n  }\n", start) + 4])
+            ids = self.run_node(
+                "\n".join(funcs)
+                + f"\nconst props = {json.dumps(props)};"
+                + "console.log(JSON.stringify(props.filter(isNodeDue).map((p) => p.id)));"
+            )
+            self.assertEqual(sorted(ids), self.python_due_ids(), page)
+
+    def fixture_props(self) -> list:
+        from syntopik.storage import load_jsonl
+
+        return load_jsonl(self.ws / "knowledge-graph" / "propositions.jsonl")
+
     def run_node_script(self, script: Path, *args: str, env_extra: dict | None = None,
                         stdin: str | None = None) -> subprocess.CompletedProcess[str]:
         import shutil
