@@ -1,10 +1,11 @@
 """Syntopik — Learner Ledger Integrity Check & Safe Repair (pure stdlib).
 
 `storage.load_jsonl` deliberately skips blank or corrupted lines so one bad
-line never crashes a study session. The catch: the next `save_jsonl_atomic`
-rewrites the file from what was loaded, and the corrupted record disappears
-without a trace. A crash mid-append, a bad merge or a hand edit can therefore
-silently lose learning history.
+line never crashes a study session, and `storage.save_jsonl_atomic` sets any
+such line aside in `.quarantine/` before it rewrites the file, so nothing is
+lost silently (see `docs/adr/0002-ledgers-never-lose-a-line.md`). A crash
+mid-append, a bad merge or a hand edit still leaves broken lines in place
+until the next rewrite.
 
 This module makes that visible and recoverable:
 
@@ -23,14 +24,13 @@ own verifier (`syntopik.evidence.verify_ledger_chain`) owns repairs there.
 
 from __future__ import annotations
 
-import json
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from syntopik.schemas import normalize_chain
-from syntopik.storage import workspace_lock, write_text_atomic
+from syntopik.storage import QUARANTINE_DIR, classify_jsonl_line, jsonl_lines, quarantine_stamp, workspace_lock, write_text_atomic
 
 __all__ = ["LEDGER_FILES", "scan_ledgers", "repair_ledgers"]
 
@@ -56,38 +56,20 @@ _MAX_EXAMPLES = 5
 def _scan_file(path: Path) -> dict[str, Any]:
     bad: list[dict[str, Any]] = []
     valid = 0
-    try:
-        text = path.read_text(encoding="utf-8")
-    except UnicodeDecodeError as exc:
-        return {"file": path.name, "rows": 0, "corrupt": [], "unreadable": f"not UTF-8: {exc.reason}"}
-    for lineno, raw in enumerate(text.splitlines(), 1):
-        line = raw.strip()
-        if not line:
-            continue
-        try:
-            obj = json.loads(line)
-        except ValueError as exc:
-            bad.append({"line": lineno, "reason": f"invalid JSON: {exc.msg}", "preview": line[:80]})
-            continue
-        if not isinstance(obj, dict):
-            bad.append({"line": lineno, "reason": f"not a JSON object ({type(obj).__name__})", "preview": line[:80]})
-            continue
-        valid += 1
+    for lineno, raw in enumerate(jsonl_lines(path.read_bytes()), 1):
+        obj, problem = classify_jsonl_line(raw)
+        if problem:
+            preview = raw.decode("utf-8", errors="replace").strip()[:80]
+            bad.append({"line": lineno, "reason": problem, "preview": preview})
+        elif obj is not None:
+            valid += 1
     return {"file": path.name, "rows": valid, "corrupt": bad}
 
 
 def _load_objects(path: Path) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
     if not path.is_file():
-        return rows
-    for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        try:
-            obj = json.loads(raw)
-        except ValueError:
-            continue
-        if isinstance(obj, dict):
-            rows.append(obj)
-    return rows
+        return []
+    return [obj for obj, _ in map(classify_jsonl_line, jsonl_lines(path.read_bytes())) if obj is not None]
 
 
 def scan_ledgers(kg_dir: Path | str) -> dict[str, Any]:
@@ -100,7 +82,7 @@ def scan_ledgers(kg_dir: Path | str) -> dict[str, Any]:
         if not p.is_file():
             continue
         info = _scan_file(p)
-        corrupt_total += len(info["corrupt"]) + (1 if info.get("unreadable") else 0)
+        corrupt_total += len(info["corrupt"])
         files.append(info)
 
     props = _load_objects(kg / "propositions.jsonl")
@@ -151,8 +133,8 @@ def summarize(report: dict[str, Any]) -> str:
 def repair_ledgers(kg_dir: Path | str, *, now: datetime | None = None) -> dict[str, Any]:
     """Quarantine corrupted lines (never delete them) and rewrite ledgers with valid rows only."""
     kg = Path(kg_dir)
-    stamp = (now or datetime.now(timezone.utc)).strftime("%Y%m%dT%H%M%SZ")
-    quarantine_dir = kg / ".quarantine"
+    stamp = quarantine_stamp(now)
+    quarantine_dir = kg / QUARANTINE_DIR
     repaired: list[dict[str, Any]] = []
     for name in LEDGER_FILES:
         if name in _NEVER_REWRITE:
@@ -161,29 +143,20 @@ def repair_ledgers(kg_dir: Path | str, *, now: datetime | None = None) -> dict[s
         if not path.is_file():
             continue
         with workspace_lock(path):
-            try:
-                text = path.read_text(encoding="utf-8")
-            except UnicodeDecodeError:
-                repaired.append({"file": name, "skipped": "not UTF-8; left untouched for manual recovery"})
-                continue
-            keep: list[str] = []
-            bad: list[str] = []
-            for raw in text.splitlines():
-                line = raw.strip()
-                if not line:
-                    continue
-                try:
-                    obj = json.loads(line)
-                except ValueError:
+            keep: list[bytes] = []
+            bad: list[bytes] = []
+            for raw in jsonl_lines(path.read_bytes()):
+                obj, problem = classify_jsonl_line(raw)
+                if problem:
                     bad.append(raw)
-                    continue
-                (keep if isinstance(obj, dict) else bad).append(line)
+                elif obj is not None:
+                    keep.append(raw.strip())
             if not bad:
                 continue
             quarantine_dir.mkdir(parents=True, exist_ok=True)
             qfile = quarantine_dir / f"{path.stem}.{stamp}.jsonl"
-            with qfile.open("a", encoding="utf-8") as fh:
-                fh.write("".join(b + "\n" for b in bad))
-            write_text_atomic(path, "".join(k + "\n" for k in keep))
+            with qfile.open("ab") as fh:
+                fh.write(b"".join(b + b"\n" for b in bad))
+            write_text_atomic(path, "".join(k.decode("utf-8") + "\n" for k in keep))
             repaired.append({"file": name, "quarantined": len(bad), "kept": len(keep), "quarantineFile": str(qfile)})
     return {"ok": True, "repaired": repaired, "quarantinedLines": sum(r.get("quarantined", 0) for r in repaired)}

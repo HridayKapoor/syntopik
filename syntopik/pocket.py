@@ -93,7 +93,7 @@ except Exception:  # pragma: no cover - standalone fallback
         if not p.is_file():
             return []
         rows: list[dict[str, Any]] = []
-        for ln in p.read_text(encoding="utf-8").splitlines():
+        for ln in p.read_text(encoding="utf-8-sig").splitlines():
             s = ln.strip()
             if not s:
                 continue
@@ -1388,7 +1388,21 @@ def export_pocket_html(
     }
 
 
-def _parse_iso_utc(raw: Any) -> datetime:
+_REVIEW_TIME_FIELDS = ("reviewedAt", "ts", "date")
+
+
+def _review_time_raw(row: dict[str, Any]) -> Any:
+    """The first review-time field present on a phone review row, or None when it has none."""
+    return next((row[k] for k in _REVIEW_TIME_FIELDS if row.get(k) is not None), None)
+
+
+def _parse_iso_utc(raw: Any) -> datetime | None:
+    """The time as UTC (ISO text, or epoch seconds/milliseconds), or None when it cannot be read."""
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        try:
+            return datetime.fromtimestamp(raw / 1000.0 if raw > 1e11 else float(raw), tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
     if isinstance(raw, datetime):
         return raw.astimezone(timezone.utc) if raw.tzinfo else raw.replace(tzinfo=timezone.utc)
     if isinstance(raw, str) and raw.strip():
@@ -1400,7 +1414,7 @@ def _parse_iso_utc(raw: Any) -> datetime:
             return dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
         except ValueError:
             pass
-    return datetime.now(timezone.utc)
+    return None
 
 
 def _regenerate_review_queue_md(props: list[dict[str, Any]], queue_file: Path, params: tuple[float, ...]) -> None:
@@ -1483,6 +1497,7 @@ def import_pocket_sync(
     all_fire_credits: list[dict[str, Any]] = []
     skipped_dups = 0
     unknown_props: list[str] = []
+    unreadable_times: list[str] = []
 
     with _workspace_lock(kdir):
         props = _load_jsonl(props_path)
@@ -1502,7 +1517,7 @@ def import_pocket_sync(
         # Replay chronologically so repeated reviews of the same card advance FSRS accurately
         ordered = sorted(
             [r for r in reviews if isinstance(r, dict)],
-            key=lambda r: str(r.get("reviewedAt") or ""),
+            key=lambda r: _parse_iso_utc(_review_time_raw(r)) or datetime.max.replace(tzinfo=timezone.utc),
         )
 
         for row in ordered:
@@ -1526,8 +1541,15 @@ def import_pocket_sync(
                 unknown_props.append(prop_id)
                 continue
 
+            raw_time = _review_time_raw(row)
+            # No time at all means "just now" (hand-made payloads); a time that is there but cannot be
+            # read is left out, because recording it as now would schedule the card from the wrong day.
+            rev_dt = _parse_iso_utc(raw_time) if raw_time is not None else datetime.now(timezone.utc)
+            if rev_dt is None:
+                unreadable_times.append(rev_id)
+                continue
+
             seen_review_ids.add(rev_id)
-            rev_dt = _parse_iso_utc(row.get("reviewedAt"))
             conf_raw = row.get("confidence")
             conf_val: float | None = None
             if isinstance(conf_raw, (int, float)) and not isinstance(conf_raw, bool):
@@ -1638,6 +1660,7 @@ def import_pocket_sync(
         "importedCount": len(imported_results),
         "skippedDuplicateCount": skipped_dups,
         "unknownPropIds": unknown_props,
+        "unreadableTimeReviewIds": unreadable_times,
         "fireCreditsCount": len(all_fire_credits),
         "fireCredits": all_fire_credits,
         "results": imported_results,

@@ -487,6 +487,17 @@ class TestSyntaxAndCLI(unittest.TestCase):
         self.assertNotIn("did not fit", mixed)
         self.assertIn("empty", cli._pocket_export_lines({"cardCount": 0, "dueCount": 0}, 25)[0])
 
+    def test_pocket_import_summary_counts_repeats_and_left_out_reviews(self) -> None:
+        from syntopik import cli
+
+        res = {"importedCount": 3, "skippedDuplicateCount": 2, "unreadableTimeReviewIds": ["r9"]}
+        text = "\n".join(cli._pocket_import_lines(res, Path("/ws")))
+        self.assertIn("3 new, 2 already imported before.", text)
+        self.assertIn("1 review(s) left out because their time could not be read", text)
+        clean = "\n".join(cli._pocket_import_lines({"importedCount": 1}, Path("/ws"), dry_run=True))
+        self.assertIn("1 new  (dry run: nothing written)", clean)
+        self.assertNotIn("left out", clean)
+
     def test_readiness_steps_are_plain_words_with_a_way_to_start(self) -> None:
         from syntopik import cli
 

@@ -611,12 +611,7 @@ def _cmd_import_impl(args: argparse.Namespace) -> int:
         _emit(
             res,
             bool(args.json),
-            [
-                f"Phone reviews saved: {res.get('importedCount', 0)} new"
-                + (f", {res.get('skippedDuplicates', 0)} already imported before" if res.get("skippedDuplicates") else "")
-                + ("  (dry run: nothing written)" if getattr(args, "dry_run", False) else "."),
-                f"  Workspace : {ws}",
-            ],
+            _pocket_import_lines(res, ws, dry_run=bool(getattr(args, "dry_run", False))),
         )
         return 0
 
@@ -1302,6 +1297,24 @@ def _build_json_export(ws: Path, kg_dir: Path, chapters_dir: Path, chapter: str 
         "derivations": derivations,
         "chapterTrackers": trackers,
     }
+
+
+def _pocket_import_lines(res: dict[str, Any], ws: Path, *, dry_run: bool = False) -> list[str]:
+    """Plain summary of a phone-review import, including reviews it had to leave out."""
+    dups = int(res.get("skippedDuplicateCount") or 0)
+    lines = [
+        f"Phone reviews saved: {res.get('importedCount', 0)} new"
+        + (f", {dups} already imported before" if dups else "")
+        + ("  (dry run: nothing written)" if dry_run else ".")
+    ]
+    unreadable = res.get("unreadableTimeReviewIds") or []
+    if unreadable:
+        lines.append(
+            f"  {len(unreadable)} review(s) left out because their time could not be read; "
+            "export again from the phone and import that file."
+        )
+    lines.append(f"  Workspace : {ws}")
+    return lines
 
 
 def _pocket_export_lines(res: dict[str, Any], limit: int) -> list[str]:

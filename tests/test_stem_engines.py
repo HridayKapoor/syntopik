@@ -937,7 +937,9 @@ class TestCodeVerifyEngine(unittest.TestCase):
         rc_cq, res_cq = _cv([
             "complexity", "--lang", "python", "--entry", "quad_pairs", "--generator", "int",
             "--code", quad_code,
-            "--sizes", "60,120,240,480", "--repeats", "2", "--expect", "O(N^2)", "--json",
+            # Sizes large enough that one call outweighs timer and call overhead at the small end;
+            # at 60..480 with 2 repeats a busy macOS runner reported O(N^3).
+            "--sizes", "150,300,600,1200", "--repeats", "5", "--expect", "O(N^2)", "--json",
         ])
         self.assertEqual(rc_cq, 0, res_cq)
         self.assertEqual(res_cq["estimatedComplexity"], "O(N^2)")

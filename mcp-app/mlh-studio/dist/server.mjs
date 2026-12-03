@@ -31944,15 +31944,61 @@ function resolveKgDir(workspaceRoot) {
   const customKg = process.env.SYNT_KG_DIR || process.env.MLH_KG_DIR || "";
   return customKg.trim() ? path.resolve(customKg.trim()) : path.join(workspaceRoot, "knowledge-graph");
 }
+var STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
+function splitJsonlLines(buf) {
+  let start = buf.length >= 3 && buf[0] === 239 && buf[1] === 187 && buf[2] === 191 ? 3 : 0;
+  const lines = [];
+  for (let i = start; i <= buf.length; i++) {
+    if (i === buf.length || buf[i] === 10 || buf[i] === 13) {
+      if (i > start || i < buf.length && buf[i] !== 10) lines.push(buf.subarray(start, i));
+      if (buf[i] === 13 && buf[i + 1] === 10) i++;
+      start = i + 1;
+    }
+  }
+  return lines;
+}
+function classifyJsonlLine(raw) {
+  let text;
+  try {
+    text = STRICT_UTF8.decode(raw).trim();
+  } catch {
+    return { row: null, bad: true };
+  }
+  if (!text) return { row: null, bad: false };
+  try {
+    const obj = JSON.parse(text);
+    if (obj && typeof obj === "object" && !Array.isArray(obj)) return { row: obj, bad: false };
+  } catch {
+  }
+  return { row: null, bad: true };
+}
 function writeJsonlAtomic(filePath, rows) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const content = rows.length > 0 ? `${rows.map((r) => JSON.stringify(r)).join("\n")}
 ` : "";
+  const unreadable = fs.existsSync(filePath) ? splitJsonlLines(fs.readFileSync(filePath)).filter((raw) => classifyJsonlLine(raw).bad) : [];
+  let tail = Buffer.alloc(0);
+  if (unreadable.length > 0) {
+    const kept = Buffer.concat(unreadable.flatMap((raw) => [raw, Buffer.from("\n")]));
+    const stamp = (/* @__PURE__ */ new Date()).toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+    const name = `${path.basename(filePath, ".jsonl")}.${stamp}.jsonl`;
+    const dir = path.dirname(filePath);
+    const placed = [path.join(dir, ".quarantine", name), path.join(dir, `.${name}.unreadable`)].some((dest) => {
+      try {
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.appendFileSync(dest, kept);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    if (!placed) tail = kept;
+  }
   const tmp = path.join(
     path.dirname(filePath),
     `.${path.basename(filePath)}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`
   );
-  fs.writeFileSync(tmp, content, "utf8");
+  fs.writeFileSync(tmp, Buffer.concat([Buffer.from(content, "utf8"), tail]));
   fs.renameSync(tmp, filePath);
 }
 function readJsonSafe(filePath, fallback = null) {
@@ -32557,20 +32603,7 @@ function isDueProposition(p2, today) {
 }
 function readJsonl(filePath) {
   if (!fs.existsSync(filePath)) return [];
-  const raw = fs.readFileSync(filePath, "utf8");
-  const rows = [];
-  for (const line of raw.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    try {
-      const obj = JSON.parse(trimmed);
-      if (obj && typeof obj === "object" && !Array.isArray(obj)) {
-        rows.push(obj);
-      }
-    } catch {
-    }
-  }
-  return rows;
+  return splitJsonlLines(fs.readFileSync(filePath)).map((raw) => classifyJsonlLine(raw).row).filter(Boolean);
 }
 function computeCalibrationSummary(revlog) {
   const totalReviews = revlog.length;
