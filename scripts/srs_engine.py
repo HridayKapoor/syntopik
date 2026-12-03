@@ -1060,6 +1060,7 @@ def cmd_due(args: argparse.Namespace) -> None:
         load_jsonl(chains_file) if compress else [],
         now=now,
         parameters=load_fsrs_parameters(kg_dir),
+        # `--bury-siblings` and the `buried*` JSON keys predate the glossary term "Resting"; kept for callers.
         rest=bool(getattr(args, "bury_siblings", False)),
         compress=compress,
         include_archived=bool(getattr(args, "include_archived", False)),

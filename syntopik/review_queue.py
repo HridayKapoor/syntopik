@@ -64,14 +64,16 @@ def review_date(prop: dict[str, Any]) -> str | None:
     return raw.strip()[:10]
 
 
-def is_due(prop: Any, today: str, *, include_archived: bool = False) -> bool:
-    """Due = Live and (weak status, or next review date is today or earlier). Ignores Resting/Knock-outs."""
-    if not is_live(prop, include_archived=include_archived):
-        return False
+def _is_scheduled_now(prop: dict[str, Any], today: str) -> bool:
     if status_of(prop) in WEAK_STATUSES:
         return True
     d = review_date(prop)
     return d is not None and d <= today
+
+
+def is_due(prop: Any, today: str, *, include_archived: bool = False) -> bool:
+    """Due = Live and (weak status, or next review date is today or earlier). Ignores Resting/Knock-outs."""
+    return is_live(prop, include_archived=include_archived) and _is_scheduled_now(prop, today)
 
 
 def _cue_kind(prop: dict[str, Any]) -> str:
@@ -140,7 +142,8 @@ def build_queue(
 ) -> ReviewQueue:
     """Build the Review Queue from ledger rows at `now` (UTC; defaults to the current time)."""
     ref = _parse_utc_dt(now) if now is not None else datetime.now(timezone.utc)
-    assert ref is not None
+    if ref is None:
+        raise ValueError(f"build_queue: cannot read the time {now!r}")
     today = ref.date().isoformat()
 
     due: list[dict[str, Any]] = []
@@ -148,9 +151,9 @@ def build_queue(
     for p in props:
         if not is_live(p, include_archived=include_archived):
             continue
-        if is_due(p, today, include_archived=include_archived):
+        if _is_scheduled_now(p, today):
             due.append(_item(p, ref, parameters))
-        elif review_date(p) is None and not p.get("archived") and _has_something_to_ask(p):
+        elif review_date(p) is None and is_live(p) and _has_something_to_ask(p):
             new.append(p)
 
     due.sort(
