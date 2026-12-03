@@ -1203,12 +1203,10 @@ def cmd_stats(args: argparse.Namespace) -> None:
         counts[st] = counts.get(st, 0) + 1
         if isinstance(p.get("bktMastery"), (int, float)):
             bkt_vals.append(float(p["bktMastery"]))
-        if p.get("archived") is True:
+        if p.get("archived"):
             archived_count += 1
-        else:
-            due_date = p.get("nextReview")
-            if st in ("misconception", "shaky") or (isinstance(due_date, str) and due_date <= today):
-                due_count += 1
+        elif is_due(p, today):
+            due_count += 1
         if isinstance(p.get("cues"), list):
             total_cues += sum(1 for c in p["cues"] if isinstance(c, dict))
 

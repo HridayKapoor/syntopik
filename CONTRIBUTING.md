@@ -10,7 +10,7 @@ Thank you for helping improve **Syntopik** — the local-first, harness-native A
    - Learner state (`knowledge-graph/{propositions,chains,revlog,mistakes,reading-queue,forks,arenas,decisions,exam-attempts}.jsonl`, `study-config.json`, `fsrs-params.json`, `blitz-sessions.json`, `review-queue.md`, `graph-data.js`, `chapters/*.md`, `chapters/*-tracker.json`, `exams/*.html`, generated `demos/*.html` except `*-template.html`, `sources/*`, `.syntopik/`, `*.syntopik-pack.zip`) is **gitignored by design**.
    - Never commit personal study data or hardcoded user-home or Homebrew prefix paths. Always resolve binaries via `shutil.which(...)` first (or `syntopik.paths.find_binary(...)`), and verify `TestGitHubHygieneAndPortability` passes with `0` machine-path leaks before opening a PR.
 2. **Pure-Stdlib `syntopik/` Core & Zero Heavyweight Local ML Weights**:
-   - All `12` modules in `syntopik/` MUST run on **bare Python 3.12+ standard library** (`dependencies = []` in `pyproject.toml`), using lazy optional imports (`fsrs`, `scipy`, `sympy`, `networkx`, `rdkit`, `genanki`) only when enhanced features are requested.
+   - All modules in `syntopik/` MUST run on **bare Python 3.12+ standard library** (`dependencies = []` in `pyproject.toml`), using lazy optional imports (`fsrs`, `scipy`, `sympy`, `networkx`, `rdkit`, `genanki`) only when enhanced features are requested.
    - Keep `.venv/` fast, deterministic, and lightweight. Never add multi-GB local VLM/OCR/TTS/PyTorch/Docker stacks.
 3. **Strict Multi-Harness Context Budgets & Portable Skill Hygiene**:
    - `AGENTS.md` and `GEMINI.md` MUST contain **no YAML frontmatter**, stay `< 24 KB` each, and stay **strictly `<= 9,500` bytes combined** (`<= 10,000 B` hard gate in `study_doctor.py`). Keep additions lean relative to the **v2.0.0 baseline of `6,548 B`** (`AGENTS.md = 4,376 B` + `GEMINI.md = 2,172 B`; total Antigravity Turn-0 load `10,551 B`, `-33.9%` vs v1.0.0).
@@ -27,7 +27,8 @@ Thank you for helping improve **Syntopik** — the local-first, harness-native A
 
 ## Codebase Layout
 
-- `syntopik/` (`12` pure-stdlib modules): core package (`paths`, `storage`, `schemas`, `fsrs_core`, `ingest`, `obsidian`, `forks`, `packs`, `pocket`, `server`, `cli`).
+- `syntopik/` (pure-stdlib modules): core package (`paths`, `storage`, `schemas`, `fsrs_core`, `review_queue`, `ingest`, `obsidian`, `forks`, `packs`, `pocket`, `server`, `cli`, ...).
+- **What is due**: change the rule only in `syntopik/review_queue.py`, then update the Node/browser mirrors listed in `docs/adr/0001-one-review-queue-rule.md` and run `tests/test_review_queue.py`. Domain terms (Live, Due, Resting, Knocked Out, New) are in `GLOSSARY.md`.
 - `scripts/` (`32` engines — 31 Python + 1 Node): deterministic STEM/CS verifiers, ingestion, Obsidian sync, mastery arenas, TutorBench linter, PDF/Typst/Manim/Anki tools, and `sync-graph.mjs`.
 - `bin/syntopik.mjs` + `package.json` + `pyproject.toml`: zero-clone Node 20+ (`npx`) & Python 3.12+ (`uvx`) entrypoints.
 - `.agents/skills/` (`17` skills) & `.agents/hooks/`: progressive-disclosure skills and tri-protocol hooks.

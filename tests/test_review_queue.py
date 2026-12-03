@@ -352,5 +352,44 @@ class TestEverySurfaceAgrees(unittest.TestCase):
         return proc
 
 
+# Every place allowed to spell out the due rule itself (ADR-0001). Anything else must ask
+# syntopik/review_queue.py (Python) or one of the listed Node mirrors.
+DUE_RULE_HOMES = {
+    "syntopik/review_queue.py": "the rule",
+    "syntopik/pocket.py": "standalone fallback of the same rule",
+    "syntopik/fsrs_core.py": "recover/forecast: callers pass live_props()",
+    "syntopik/forks.py": "Blunder Forks have their own schedule",
+    "syntopik/mcp_http.py": "Blunder Forks have their own schedule",
+    "scripts/sync-graph.mjs": "Node mirror (runs without Python)",
+    ".agents/hooks/session-start.mjs": "Node mirror (runs without Python)",
+    "mcp-app/mlh-studio/src/workspace.mjs": "Node mirror (isDueProposition) and fork schedule",
+}
+DUE_RULE_SIGNATURE = (
+    r"\b(?:nextReview|next_review|due_date|due_str|nxt|nr|next)\b[^\n]{0,40}<=\s*(?:today|today_str|today_iso|today_s)\b"
+)
+
+
+class TestTheDueRuleLivesInOnePlace(unittest.TestCase):
+    def test_no_new_copies_of_the_due_rule(self) -> None:
+        import re
+
+        pattern = re.compile(DUE_RULE_SIGNATURE)
+        roots = ["syntopik", "scripts", ".agents/hooks", "mcp-app/mlh-studio/src"]
+        found: set[str] = set()
+        for root in roots:
+            for path in sorted((ROOT / root).rglob("*")):
+                if path.suffix not in (".py", ".mjs", ".js") or "node_modules" in path.parts:
+                    continue
+                if pattern.search(path.read_text(encoding="utf-8", errors="replace")):
+                    found.add(path.relative_to(ROOT).as_posix())
+        extra = sorted(found - set(DUE_RULE_HOMES))
+        self.assertEqual(
+            extra,
+            [],
+            "These files compare a next-review date with today themselves. Use syntopik/review_queue.py "
+            "(is_due / build_queue) instead, or add the file to DUE_RULE_HOMES with the reason.",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
