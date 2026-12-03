@@ -33,6 +33,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from syntopik.review_queue import is_due, is_live, live_props, status_of  # noqa: E402
 from syntopik.fsrs_core import (  # noqa: E402
     RATING_TO_INT,
     RATING_TRANSIT,
@@ -148,9 +149,9 @@ def regenerate_review_queue(
     misconceptions: list[dict[str, Any]] = []
 
     for p in props:
-        if p.get("archived") is True:
+        if not is_live(p):
             continue
-        status = p.get("status", "planned")
+        status = status_of(p)
         retr = 0.0
         if isinstance(p.get("fsrs"), dict):
             try:
@@ -162,7 +163,7 @@ def regenerate_review_queue(
             due_weak.append((0.0, p))
         elif status == "shaky":
             due_weak.append((min(retr, 0.4), p))
-        elif isinstance(p.get("nextReview"), str) and p["nextReview"] <= today:
+        elif is_due(p, today):
             due_weak.append((retr, p))
         elif status == "solid":
             upcoming.append((str(p.get("nextReview", "9999-99-99")), p))
@@ -1094,7 +1095,7 @@ def cmd_recover(args: argparse.Namespace) -> None:
     params = load_fsrs_parameters(kg_dir)
 
     plan = recover_backlog(
-        props,
+        live_props(props),
         chains,
         daily_cap=getattr(args, "daily_cap", 15),
         days=getattr(args, "days", 6),
@@ -1129,7 +1130,7 @@ def cmd_forecast(args: argparse.Namespace) -> None:
     params = load_fsrs_parameters(kg_dir)
 
     report = forecast_retention(
-        props,
+        live_props(props),
         exam_date=getattr(args, "exam_date", None),
         horizon_days=getattr(args, "days", 7),
         today=getattr(args, "today", None),

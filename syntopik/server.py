@@ -51,6 +51,7 @@ from syntopik.paths import (
     resolve_workspace,
     sync_hub,
 )
+from syntopik.review_queue import is_due, live_props, review_date
 from syntopik.schemas import now_iso, slugify, today_iso
 from syntopik.storage import (
     load_json,
@@ -372,8 +373,8 @@ def _build_python_fallback_state(ws: Path, kg_dir: Path, chapters_dir: Path) -> 
         bkt = p.get("bktMastery")
         if isinstance(bkt, (int, float)):
             bkt_vals.append(float(bkt))
-        nxt = str(p.get("nextReview") or (p.get("fsrs") or {}).get("due") or "")[:10]
-        if st in ("misconception", "shaky") or (nxt and nxt <= today):
+        nxt = review_date(p)
+        if is_due(p, today):
             due_items.append({
                 "id": p.get("id"),
                 "title": p.get("title") or p.get("id"),
@@ -2711,7 +2712,7 @@ class SyntopikRequestHandler(BaseHTTPRequestHandler):
             chains = load_jsonl(chains_file)
             params = srs.load_fsrs_parameters(self.server.kg_dir)
             plan = srs.recover_backlog(
-                props,
+                live_props(props),
                 chains,
                 daily_cap=daily_cap,
                 days=days,

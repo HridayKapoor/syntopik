@@ -53,6 +53,19 @@ except Exception:  # pragma: no cover - standalone fallback
 
 
 try:
+    from syntopik.review_queue import is_due as _is_due
+except Exception:  # pragma: no cover - standalone fallback (same rule as syntopik/review_queue.py)
+    def _is_due(prop: Any, today: str, *, include_archived: bool = False) -> bool:
+        if not isinstance(prop, dict) or not str(prop.get("id") or "").strip() or prop.get("suspended"):
+            return False
+        if prop.get("archived") and not include_archived:
+            return False
+        if str(prop.get("status") or "planned").strip().lower() in ("misconception", "shaky"):
+            return True
+        nxt = prop.get("nextReview")
+        return isinstance(nxt, str) and bool(nxt.strip()) and nxt.strip()[:10] <= today
+
+try:
     from syntopik.storage import append_jsonl_locked as _append_jsonl_locked
     from syntopik.storage import load_jsonl as _load_jsonl
     from syntopik.storage import save_jsonl_atomic as _save_jsonl_atomic
@@ -1253,7 +1266,7 @@ def _select_pocket_cards(
 
         status = str(p.get("status") or "planned").lower()
         due_str = str(p.get("nextReview") or "")[:10]
-        is_due = status in ("misconception", "shaky") or (bool(due_str) and due_str <= today_str)
+        is_due = _is_due(p, today_str)
 
         cues = [c for c in (p.get("cues") or []) if isinstance(c, dict) and (c.get("q") or c.get("a"))]
         if cues:
@@ -1396,9 +1409,11 @@ def _regenerate_review_queue_md(props: list[dict[str, Any]], queue_file: Path, p
     due_items: list[tuple[float, dict[str, Any]]] = []
     upcoming: list[tuple[str, dict[str, Any]]] = []
     for p in props:
-        st = str(p.get("status") or "planned")
+        if not isinstance(p, dict) or p.get("archived") or p.get("suspended"):
+            continue
+        st = str(p.get("status") or "planned").strip().lower()
         retr = _card_retrievability(p.get("fsrs"), ref_now, parameters=params) if params else _card_retrievability(p.get("fsrs"), ref_now)
-        if st in ("misconception", "shaky") or (isinstance(p.get("nextReview"), str) and p["nextReview"] <= today_str):
+        if _is_due(p, today_str):
             due_items.append((0.0 if st == "misconception" else retr, p))
         elif st == "solid":
             upcoming.append((str(p.get("nextReview") or "9999-99-99"), p))
